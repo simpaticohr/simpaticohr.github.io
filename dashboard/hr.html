@@ -6724,7 +6724,7 @@ function renderCandidates() {
 
         const hasResume = Boolean(resume || (app.resume_text && String(app.resume_text).trim()));
         const resumeDisplay = hasResume
-            ? `<button type="button" class="btn btn-link p-0" onclick="viewCandidateResume('${escapeHtml(String(app.id || ''))}')" style="color:var(--primary);text-decoration:none;font-size:inherit;vertical-align:baseline;"><i class="fas fa-external-link-alt"></i> View</button>`
+            ? `<button type="button" class="btn btn-link p-0" onclick="viewCandidateResume('${escapeHtml(String(app.id || ''))}')" style="color:var(--primary);text-decoration:none;font-size:inherit;vertical-align:baseline;"><i class="fas fa-file-pdf me-1"></i>View</button>`
             : '<span style="color:var(--text-secondary)">—</span>';
 
         const badgeClass = status === 'Shortlisted' ? 'active' : status === 'Rejected' ? 'cancelled' : 'pending';
@@ -6749,9 +6749,9 @@ function renderCandidates() {
 
 async function getFreshHrAuthHeaders() {
     const user = JSON.parse(localStorage.getItem('simpatico_user') || '{}');
-    const tenantId = typeof getCompanyId === 'function'
-        ? getCompanyId()
-        : (user.company_id || user.tenant_id || window.SIMPATICO_CONFIG?.tenantId || 'default');
+    const resolvedTid = (typeof getCompanyId === 'function' ? getCompanyId() : null)
+        || user.company_id || user.tenant_id || window.SIMPATICO_CONFIG?.tenantId;
+    const tenantId = resolvedTid ? String(resolvedTid) : 'default';
     let token = '';
     const dbForSession = (typeof getSupabaseClient === 'function' ? getSupabaseClient() : null) || window.SimpaticoDB || window._supabaseClient;
     if (dbForSession?.auth?.getSession) {
@@ -6881,8 +6881,9 @@ async function viewCandidateResume(appId) {
         return;
     }
 
-    // Case 2: Standard public HTTP(S) URL
-    if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+    // Case 2: Standard public HTTP(S) URL (skip expiring/private Supabase /sign/ and /authenticated/ paths so Case 3 re-signs them)
+    const isPrivateSupabaseHttp = /\/storage\/v1\/object\/(?:sign|authenticated)\//.test(rawUrl);
+    if ((rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) && !isPrivateSupabaseHttp) {
         const cleanExt = (rawUrl.split('?')[0].split('.').pop() || '').toLowerCase();
         const isOffice = cleanExt === 'doc' || cleanExt === 'docx';
         const embedUrl = isOffice
@@ -6893,7 +6894,20 @@ async function viewCandidateResume(appId) {
         return;
     }
 
-    // Case 3: private://hr-documents/... or relative storage key -> resolve via authenticated Worker
+    // Case 3: private://hr-documents/..., signed/authenticated Supabase URL, or relative storage key -> resolve via Worker (+ direct Storage fallback)
+    const fileExt = (rawUrl.split('?')[0].split('.').pop() || 'pdf').toLowerCase();
+    const mimeByExt = {
+        pdf: 'application/pdf',
+        doc: 'application/msword',
+        docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        txt: 'text/plain',
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+    };
+    const inferredMime = mimeByExt[fileExt] || 'application/pdf';
+    let lastErrMsg = '';
+
     try {
         const workerUrl = window.SIMPATICO_CONFIG?.workerUrl || 'https://simpatico-hr-ats.simpaticohrconsultancy.workers.dev';
         const headers = await getFreshHrAuthHeaders();
@@ -6902,34 +6916,78 @@ async function viewCandidateResume(appId) {
         // Stream directly into a Blob URL so Chrome renders PDFs natively without X-Frame or blank-tab issues
         const streamRes = await fetch(`${workerUrl}/recruitment/resume?${qs}&stream=1`, { headers });
         if (streamRes.ok) {
-            const ctype = (streamRes.headers.get('Content-Type') || '').toLowerCase();
+            const ctype = (streamRes.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
             if (!ctype.includes('application/json')) {
-                const blob = await streamRes.blob();
+                const rawBlob = await streamRes.blob();
+                const effectiveMime = (!ctype || ctype === 'application/octet-stream') ? inferredMime : ctype;
+                const blob = effectiveMime !== rawBlob.type ? new Blob([rawBlob], { type: effectiveMime }) : rawBlob;
                 const blobUrl = URL.createObjectURL(blob);
                 window._activeResumeBlobUrl = blobUrl;
-                const fileExt = (rawUrl.split('?')[0].split('.').pop() || 'pdf').toLowerCase();
-                const canEmbed = ctype.includes('pdf') || ctype.startsWith('image/') || ctype.startsWith('text/');
+                const canEmbed = effectiveMime.includes('pdf') || effectiveMime.startsWith('image/') || effectiveMime.startsWith('text/');
                 showResolvedUrl(blobUrl, blobUrl, `${safeFileBase}_Resume.${fileExt}`, canEmbed);
                 return;
             }
         }
 
-        // Fallback: ask Worker for short-lived signed HTTPS URL
+        // Fallback 1: ask Worker for short-lived signed HTTPS URL
         const metaRes = await fetch(`${workerUrl}/recruitment/resume?${qs}`, { headers });
         const metaJson = await metaRes.json().catch(() => null);
         const signedUrl = metaJson?.data?.signedUrl || metaJson?.signedUrl;
         if (metaRes.ok && signedUrl && (signedUrl.startsWith('http://') || signedUrl.startsWith('https://'))) {
-            const fileName = metaJson?.data?.fileName || `${safeFileBase}_Resume.pdf`;
-            const fileExt = (fileName.split('.').pop() || 'pdf').toLowerCase();
-            showResolvedUrl(signedUrl, signedUrl, fileName, fileExt === 'pdf' || fileExt === 'png' || fileExt === 'jpg' || fileExt === 'jpeg');
+            const fileName = metaJson?.data?.fileName || `${safeFileBase}_Resume.${fileExt}`;
+            const signedExt = (fileName.split('.').pop() || fileExt).toLowerCase();
+            showResolvedUrl(signedUrl, signedUrl, fileName, signedExt === 'pdf' || signedExt === 'png' || signedExt === 'jpg' || signedExt === 'jpeg');
             return;
         }
-
-        const errMsg = metaJson?.error?.message || `Storage error (${streamRes.status})`;
-        showFallback(`Could not load resume file: <strong>${escapeHtml(errMsg)}</strong>.${resumeText ? '<div class="mt-2" style="font-weight:600;">Submitted Resume Details:</div>' : ''}`);
+        lastErrMsg = metaJson?.error?.message || `Storage error (${streamRes.status})`;
     } catch (err) {
-        showFallback(`Unable to retrieve private resume file (${escapeHtml(err.message)}).${resumeText ? '<div class="mt-2" style="font-weight:600;">Submitted Resume Details:</div>' : ''}`);
+        lastErrMsg = err.message || 'Worker request failed';
     }
+
+    // Fallback 2: attempt direct Supabase Storage client download/signedUrl when user session has Storage access
+    try {
+        const dbClient = (typeof getSupabaseClient === 'function' ? getSupabaseClient() : null) || window.SimpaticoDB || window._supabaseClient;
+        if (dbClient?.storage) {
+            let bucket = 'hr-documents';
+            let key = rawUrl;
+            if (rawUrl.startsWith('private://')) {
+                const rest = rawUrl.slice('private://'.length).replace(/^\/+/, '');
+                const slash = rest.indexOf('/');
+                if (slash > 0) {
+                    bucket = rest.slice(0, slash);
+                    key = rest.slice(slash + 1);
+                }
+            } else {
+                const sbMatch = rawUrl.match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/([^/?#]+)\/([^?#]+)/);
+                if (sbMatch) {
+                    bucket = sbMatch[1];
+                    key = decodeURIComponent(sbMatch[2]);
+                } else {
+                    key = rawUrl.replace(/^\/+/, '');
+                }
+            }
+            const dlRes = await dbClient.storage.from(bucket).download(key);
+            if (!dlRes.error && dlRes.data) {
+                const rawBlob = dlRes.data;
+                const bType = (rawBlob.type || '').toLowerCase();
+                const effectiveMime = (!bType || bType === 'application/octet-stream') ? inferredMime : bType;
+                const blob = effectiveMime !== rawBlob.type ? new Blob([rawBlob], { type: effectiveMime }) : rawBlob;
+                const blobUrl = URL.createObjectURL(blob);
+                window._activeResumeBlobUrl = blobUrl;
+                const canEmbed = effectiveMime.includes('pdf') || effectiveMime.startsWith('image/') || effectiveMime.startsWith('text/');
+                showResolvedUrl(blobUrl, blobUrl, `${safeFileBase}_Resume.${fileExt}`, canEmbed);
+                return;
+            }
+            const signRes = await dbClient.storage.from(bucket).createSignedUrl(key, 3600);
+            if (!signRes.error && signRes.data?.signedUrl) {
+                const sUrl = signRes.data.signedUrl;
+                showResolvedUrl(sUrl, sUrl, `${safeFileBase}_Resume.${fileExt}`, fileExt === 'pdf' || fileExt === 'png' || fileExt === 'jpg' || fileExt === 'jpeg');
+                return;
+            }
+        }
+    } catch (e) {}
+
+    showFallback(`Could not load resume file: <strong>${escapeHtml(lastErrMsg || 'Access denied')}</strong>.${resumeText ? '<div class="mt-2" style="font-weight:600;">Submitted Resume Details:</div>' : ''}`);
 }
 
 function updateAppStatus(appId, newStatus) {

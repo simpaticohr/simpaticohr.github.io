@@ -5419,24 +5419,25 @@ async function createSupabaseSignedUrl(env, bucket, objectPath, expiresIn = 3600
 
 async function resolveStorageResumeUrl(env, rawUrl, expiresIn = 3600) {
   if (!rawUrl || typeof rawUrl !== "string") return null;
-  if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://") || rawUrl.startsWith("data:")) {
-    return rawUrl;
-  }
+  if (rawUrl.startsWith("data:")) return rawUrl;
   const ref = parseStorageRef(rawUrl);
   if (!ref) return rawUrl;
-  let signed = await createSupabaseSignedUrl(env, ref.bucket, ref.key, expiresIn);
-  if (!signed && ref.fallbackBucket) {
-    signed = await createSupabaseSignedUrl(env, ref.fallbackBucket, ref.key, expiresIn);
+  if ((rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) && !ref.isPrivate) {
+    return rawUrl;
   }
-  if (signed) return signed;
-  if (!rawUrl.startsWith("private://")) {
+  const bucketsToTry = [...new Set([ref.bucket, ref.fallbackBucket, "hr-documents", "documents", "resumes"].filter(Boolean))];
+  for (const b of bucketsToTry) {
+    const signed = await createSupabaseSignedUrl(env, b, ref.key, expiresIn);
+    if (signed) return signed;
+  }
+  if (!rawUrl.startsWith("private://") && !rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
     return `${env.SUPABASE_URL}/storage/v1/object/public/${ref.fallbackBucket || ref.bucket}/${ref.key.replace(/^\/+/, "")}`;
   }
   return rawUrl;
 }
 
 async function handleGetResumeFile(request, env, ctx, _, url) {
-  requireRole(ctx, "hr", "admin", "superadmin", "client_admin");
+  requireRole(ctx, "hr", "admin", "superadmin", "client_admin", "hr_manager", "hr_admin", "recruiter", "manager", "owner");
 
   const appId = (url.searchParams.get("app_id") || "").trim();
   const requestedUrl = (url.searchParams.get("url") || "").trim();
@@ -5506,7 +5507,7 @@ async function handleGetResumeFile(request, env, ctx, _, url) {
     }
 
     if (ref) {
-      const tryBuckets = ref.fallbackBucket ? [ref.bucket, ref.fallbackBucket] : [ref.bucket];
+      const tryBuckets = [...new Set([ref.bucket, ref.fallbackBucket, "hr-documents", "documents", "resumes"].filter(Boolean))];
       const encodedKey = ref.key.split("/").map(s => encodeURIComponent(s)).join("/");
       for (const b of tryBuckets) {
         const objRes = await fetch(`${env.SUPABASE_URL}/storage/v1/object/${b}/${encodedKey}`, {
@@ -5516,11 +5517,13 @@ async function handleGetResumeFile(request, env, ctx, _, url) {
           },
         });
         if (objRes.ok) {
+          const rawCT = (objRes.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+          const resolvedCT = (!rawCT || rawCT === "application/octet-stream") ? mimeType : objRes.headers.get("Content-Type");
           return new Response(objRes.body, {
             status: 200,
             headers: {
               ...CORS_HEADERS,
-              "Content-Type": objRes.headers.get("Content-Type") || mimeType,
+              "Content-Type": resolvedCT,
               "Content-Disposition": `inline; filename="${fileName.replace(/"/g, "")}"`,
               "Cache-Control": "private, max-age=300",
             },
