@@ -1387,6 +1387,7 @@ route("GET", "/recruitment/trial-usage", handleTrialUsage);
 route("POST", "/recruitment/applications", handleCreateApplication);
 route("POST", "/interviews/schedule", handleScheduleInterviewEmail);
 route("GET", "/recruitment/applications", handleListApplications);
+route("GET", "/recruitment/resume", handleGetResumeFile);
 route("PATCH", "/recruitment/applications/:id", handleUpdateApplication);
 route("POST", "/ai/generate-jd", handleGenerateJD);
 route("POST", "/email/interview-invite", handleInterviewEmail);
@@ -4891,7 +4892,17 @@ async function handleCreateApplication(request, env, ctx) {
         fileBytes[i] = binaryStr.charCodeAt(i);
       }
 
-      const fileExt = body.resume_filename.split('.').pop() || 'pdf';
+      const fileExt = (body.resume_filename.split('.').pop() || 'pdf').toLowerCase();
+      const mimeMap = {
+        pdf: "application/pdf",
+        doc: "application/msword",
+        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        txt: "text/plain; charset=utf-8",
+        png: "image/png",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg"
+      };
+      const uploadMime = mimeMap[fileExt] || "application/pdf";
       // Isolate by tenant_id and job_id to prevent naming collisions and enforce strict RLS
       secureFileKey = `${ctx.tenantId}/${body.job_id}/${Date.now()}-${crypto.randomUUID()}.${fileExt}`;
 
@@ -4900,7 +4911,7 @@ async function handleCreateApplication(request, env, ctx) {
         headers: {
           "Authorization": `Bearer ${env.SUPABASE_SERVICE_KEY}`,
           "apikey": env.SUPABASE_SERVICE_KEY,
-          "Content-Type": "application/pdf",
+          "Content-Type": uploadMime,
           "x-upsert": "true"
         },
         body: fileBytes
@@ -5344,6 +5355,193 @@ Return ONLY valid JSON in format: {"match_score": 85, "reason": "Brief 1-sentenc
   );
 }
 
+function parseStorageRef(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith("private://")) {
+    const rest = trimmed.slice("private://".length).replace(/^\/+/, "");
+    const slash = rest.indexOf("/");
+    if (slash === -1) return null;
+    return { bucket: rest.slice(0, slash), key: rest.slice(slash + 1), isPrivate: true };
+  }
+  const sbMatch = trimmed.match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/([^/?#]+)\/([^?#]+)/);
+  if (sbMatch) {
+    return {
+      bucket: sbMatch[1],
+      key: decodeURIComponent(sbMatch[2]),
+      isPrivate: !trimmed.includes("/storage/v1/object/public/"),
+    };
+  }
+  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://") && !trimmed.startsWith("data:")) {
+    return { bucket: "hr-documents", key: trimmed.replace(/^\/+/, ""), fallbackBucket: "documents", isPrivate: true };
+  }
+  return null;
+}
+
+function inferMimeFromPath(filePath) {
+  const ext = (String(filePath || "").split("?")[0].split(".").pop() || "pdf").toLowerCase();
+  const map = {
+    pdf: "application/pdf",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    txt: "text/plain; charset=utf-8",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg"
+  };
+  return map[ext] || "application/pdf";
+}
+
+async function createSupabaseSignedUrl(env, bucket, objectPath, expiresIn = 3600) {
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_KEY || !bucket || !objectPath) return null;
+  const encodedKey = objectPath.split("/").map(s => encodeURIComponent(s)).join("/");
+  try {
+    const res = await fetch(`${env.SUPABASE_URL}/storage/v1/object/sign/${bucket}/${encodedKey}`, {
+      method: "POST",
+      headers: {
+        apikey: env.SUPABASE_SERVICE_KEY,
+        Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ expiresIn }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const signed = data?.signedURL || data?.signedUrl;
+    if (!signed) return null;
+    if (signed.startsWith("http://") || signed.startsWith("https://")) return signed;
+    if (signed.startsWith("/storage/v1")) return `${env.SUPABASE_URL}${signed}`;
+    return `${env.SUPABASE_URL}/storage/v1${signed.startsWith("/") ? "" : "/"}${signed}`;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function resolveStorageResumeUrl(env, rawUrl, expiresIn = 3600) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://") || rawUrl.startsWith("data:")) {
+    return rawUrl;
+  }
+  const ref = parseStorageRef(rawUrl);
+  if (!ref) return rawUrl;
+  let signed = await createSupabaseSignedUrl(env, ref.bucket, ref.key, expiresIn);
+  if (!signed && ref.fallbackBucket) {
+    signed = await createSupabaseSignedUrl(env, ref.fallbackBucket, ref.key, expiresIn);
+  }
+  if (signed) return signed;
+  if (!rawUrl.startsWith("private://")) {
+    return `${env.SUPABASE_URL}/storage/v1/object/public/${ref.fallbackBucket || ref.bucket}/${ref.key.replace(/^\/+/, "")}`;
+  }
+  return rawUrl;
+}
+
+async function handleGetResumeFile(request, env, ctx, _, url) {
+  requireRole(ctx, "hr", "admin", "superadmin", "client_admin");
+
+  const appId = (url.searchParams.get("app_id") || "").trim();
+  const requestedUrl = (url.searchParams.get("url") || "").trim();
+  const streamMode = url.searchParams.get("stream") === "1";
+
+  let appRow = null;
+  let targetUrl = requestedUrl;
+
+  if (appId) {
+    const res = await sbFetch(
+      env,
+      "GET",
+      `/rest/v1/job_applications?id=eq.${encodeURIComponent(appId)}&select=id,candidate_name,resume_url,resume_text,job_id,company_id,tenant_id&limit=1`,
+      null,
+      false,
+      ctx.tenantId,
+    );
+    const rows = await res.json();
+    appRow = Array.isArray(rows) ? rows[0] : null;
+    if (!appRow) throw new NotFoundError("Application");
+    targetUrl = (appRow.resume_url || "").trim();
+  } else if (targetUrl) {
+    const actorRole = (ctx.actorRole || "").toLowerCase().replace(/_/g, "");
+    const refCheck = parseStorageRef(targetUrl);
+    if (refCheck && refCheck.isPrivate && actorRole !== "superadmin" && (!ctx.tenantId || !refCheck.key.startsWith(`${ctx.tenantId}/`))) {
+      throw new ForbiddenError("Cross-tenant resume access denied");
+    }
+  }
+
+  if (!targetUrl) {
+    return apiResponse({
+      signedUrl: null,
+      rawUrl: null,
+      resumeText: appRow?.resume_text || null,
+      candidateName: appRow?.candidate_name || null,
+    });
+  }
+
+  if (targetUrl.startsWith("data:")) {
+    return apiResponse({
+      signedUrl: targetUrl,
+      rawUrl: targetUrl,
+      mimeType: targetUrl.slice(5, targetUrl.indexOf(";")) || "application/pdf",
+      fileName: `${(appRow?.candidate_name || "candidate").replace(/[^a-z0-9]/gi, "_")}_Resume.pdf`,
+      resumeText: appRow?.resume_text || null,
+      candidateName: appRow?.candidate_name || null,
+    });
+  }
+
+  const ref = parseStorageRef(targetUrl);
+  const fileName = ((ref?.key || targetUrl).split("/").pop() || "resume.pdf").split("?")[0];
+  const mimeType = inferMimeFromPath(fileName);
+
+  if (streamMode) {
+    if (!ref && (targetUrl.startsWith("http://") || targetUrl.startsWith("https://"))) {
+      const extRes = await fetch(targetUrl);
+      if (!extRes.ok) throw new AppError("Failed to fetch resume file", extRes.status);
+      return new Response(extRes.body, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          "Content-Type": extRes.headers.get("Content-Type") || mimeType,
+          "Content-Disposition": `inline; filename="${fileName.replace(/"/g, "")}"`,
+          "Cache-Control": "private, max-age=300",
+        },
+      });
+    }
+
+    if (ref) {
+      const tryBuckets = ref.fallbackBucket ? [ref.bucket, ref.fallbackBucket] : [ref.bucket];
+      const encodedKey = ref.key.split("/").map(s => encodeURIComponent(s)).join("/");
+      for (const b of tryBuckets) {
+        const objRes = await fetch(`${env.SUPABASE_URL}/storage/v1/object/${b}/${encodedKey}`, {
+          headers: {
+            apikey: env.SUPABASE_SERVICE_KEY,
+            Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`,
+          },
+        });
+        if (objRes.ok) {
+          return new Response(objRes.body, {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              "Content-Type": objRes.headers.get("Content-Type") || mimeType,
+              "Content-Disposition": `inline; filename="${fileName.replace(/"/g, "")}"`,
+              "Cache-Control": "private, max-age=300",
+            },
+          });
+        }
+      }
+      throw new NotFoundError("Resume file");
+    }
+  }
+
+  const signedUrl = ref ? await resolveStorageResumeUrl(env, targetUrl, 3600) : targetUrl;
+  return apiResponse({
+    signedUrl: signedUrl || null,
+    rawUrl: targetUrl,
+    mimeType,
+    fileName,
+    resumeText: appRow?.resume_text || null,
+    candidateName: appRow?.candidate_name || null,
+  });
+}
+
 async function handleListApplications(request, env, ctx, _, url) {
   // Authenticated read — tenant isolation enforced by sbFetch tenant_id filter
   requireAuth(ctx);
@@ -5360,7 +5558,16 @@ async function handleListApplications(request, env, ctx, _, url) {
     false,
     ctx.tenantId,
   );
-  return apiResponse({ applications: await res.json() });
+  const apps = await res.json();
+  if (Array.isArray(apps)) {
+    await Promise.all(apps.map(async (app) => {
+      if (app && app.resume_url && !app.resume_url.startsWith("http") && !app.resume_url.startsWith("data:")) {
+        app.resume_raw_url = app.resume_url;
+        app.resume_url = await resolveStorageResumeUrl(env, app.resume_url, 3600);
+      }
+    }));
+  }
+  return apiResponse({ applications: apps });
 }
 
 async function handleUpdateApplication(request, env, ctx, [id]) {
@@ -9426,15 +9633,8 @@ async function handleAdminListUsers(request, env, ctx) {
       .catch(() => {}),
   ]);
 
-  // Helper to format Supabase storage key into public URL if needed
-  const formatResumeUrl = (raw) => {
-    if (!raw) return null;
-    if (raw.startsWith("http://") || raw.startsWith("https://")) return raw;
-    return `${env.SUPABASE_URL}/storage/v1/object/public/documents/${raw.replace(/^\/+/, "")}`;
-  };
-
-  // 4. Merge aggregated data into users
-  const enriched = users.map((u) => {
+  // 4. Merge aggregated data into users and resolve private storage URLs
+  const enriched = await Promise.all(users.map(async (u) => {
     const uId = u.id != null ? String(u.id) : "";
     const authId = u.auth_id != null ? String(u.auth_id) : "";
     const em = (u.email || "").toLowerCase();
@@ -9443,7 +9643,7 @@ async function handleAdminListUsers(request, env, ctx) {
     const app = emailDataMap[em] || {};
 
     const rawUrl = u.resume_url || u.resume_key || cp.resume_url || cp.resume_key || app.resume_url || null;
-    const resume_url = formatResumeUrl(rawUrl);
+    const resume_url = rawUrl ? await resolveStorageResumeUrl(env, rawUrl, 3600) : null;
     const resume_text = u.resume_text || cp.resume_text || app.resume_text || null;
     const skills = u.skills || (Array.isArray(cp.skills) ? cp.skills.join(", ") : cp.skills) || app.skills || "";
     const experience = u.experience || cp.years_experience || cp.experience || app.experience || "";
@@ -9459,7 +9659,7 @@ async function handleAdminListUsers(request, env, ctx) {
       location,
       sector,
     };
-  });
+  }));
 
   return apiResponse(enriched);
 }

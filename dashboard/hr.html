@@ -3288,6 +3288,37 @@
     </div>
 </div>
 
+<!-- ===== RESUME / CV VIEWER MODAL ===== -->
+<div class="modal fade" id="resumeViewerModal" tabindex="-1">
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="resumeViewerTitle"><i class="fas fa-file-pdf me-2" style="color:var(--primary)"></i>Candidate Resume / CV</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body" style="min-height:420px; display:flex; flex-direction:column; gap:12px;">
+                <div id="resumeViewerLoading" style="display:none; text-align:center; padding:80px 20px; color:var(--text-secondary);">
+                    <i class="fas fa-spinner fa-spin fa-2x mb-3" style="color:var(--primary);"></i>
+                    <div style="font-weight:600;">Loading candidate resume securely...</div>
+                </div>
+                <iframe id="resumeViewerFrame" title="Candidate Resume Preview" style="display:none; width:100%; height:70vh; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;"></iframe>
+                <div id="resumeViewerFallback" style="display:none; padding:24px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px;">
+                    <div id="resumeViewerNotice" style="font-size:0.92rem; color:#334155; margin-bottom:12px;"></div>
+                    <pre id="resumeViewerTextBox" style="display:none; white-space:pre-wrap; word-break:break-word; font-family:inherit; font-size:0.88rem; line-height:1.6; max-height:45vh; overflow-y:auto; background:#fff; padding:16px; border:1px solid #e2e8f0; border-radius:8px; margin:0;"></pre>
+                </div>
+            </div>
+            <div class="modal-footer" style="justify-content:space-between;">
+                <span id="resumeViewerMeta" style="font-size:0.82rem; color:var(--text-secondary);"></span>
+                <div style="display:flex; gap:8px;">
+                    <a id="resumeViewerOpenTabBtn" href="#" target="_blank" rel="noopener" class="btn-outline-custom" style="display:none; text-decoration:none;"><i class="fas fa-external-link-alt me-1"></i>Open in New Tab</a>
+                    <a id="resumeViewerDownloadBtn" href="#" download="resume.pdf" class="btn-primary-custom" style="display:none; text-decoration:none;"><i class="fas fa-download me-1"></i>Download CV</a>
+                    <button type="button" class="btn-outline-custom" data-bs-dismiss="modal">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- 360° Review Modal removed — replaced by 360° Interview Result tab -->
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
@@ -5233,6 +5264,7 @@ function render360InterviewResults() {
             </tr>`;
     }).join('');
 }
+
 function updateInterviewCounts() {
     const scheduled = appData.interviews.filter(i => i.status === 'scheduled').length;
     const completed = appData.interviews.filter(i => i.status === 'completed' || i.status === 'abandoned').length;
@@ -6192,7 +6224,7 @@ function viewJob(index) {
                     </td>
                     <td><span class="status-badge ${badgeClass}">${capitalize(status)}</span></td>
                     <td style="font-size:0.82rem;color:var(--text-secondary);">${date ? formatDate(date.split('T')[0]) : '--'}</td>
-                    <td>${resume ? '<a href="' + escapeHtml(resume) + '" target="_blank" style="color:var(--primary);font-size:0.82rem;"><i class="fas fa-file-pdf me-1"></i>View</a>' : '<span style="color:var(--text-secondary);font-size:0.82rem;">--</span>'}</td>
+                    <td>${(resume || (app.resume_text && app.resume_text.trim())) ? '<button type="button" class="btn btn-link p-0" onclick="viewCandidateResume(\'' + escapeHtml(String(app.id || '')) + '\')" style="color:var(--primary);font-size:0.82rem;text-decoration:none;"><i class="fas fa-file-pdf me-1"></i>View</button>' : '<span style="color:var(--text-secondary);font-size:0.82rem;">--</span>'}</td>
                     <td>
                         <div style="display:flex;gap:4px;">
                             <button class="btn-sm-action link-btn" title="Shortlist" onclick="updateAppStatus('${app.id}','Shortlisted');viewJob(${index});"><i class="fas fa-check"></i></button>
@@ -6690,8 +6722,9 @@ function renderCandidates() {
         const status = app.status          || 'Pending';
         const date   = app.created_at      || app.dateApplied    || '';
 
-        const resumeDisplay = resume
-            ? `<a href="${escapeHtml(resume)}" target="_blank" style="color:var(--primary);text-decoration:none;"><i class="fas fa-external-link-alt"></i> View</a>`
+        const hasResume = Boolean(resume || (app.resume_text && String(app.resume_text).trim()));
+        const resumeDisplay = hasResume
+            ? `<button type="button" class="btn btn-link p-0" onclick="viewCandidateResume('${escapeHtml(String(app.id || ''))}')" style="color:var(--primary);text-decoration:none;font-size:inherit;vertical-align:baseline;"><i class="fas fa-external-link-alt"></i> View</button>`
             : '<span style="color:var(--text-secondary)">—</span>';
 
         const badgeClass = status === 'Shortlisted' ? 'active' : status === 'Rejected' ? 'cancelled' : 'pending';
@@ -6712,6 +6745,191 @@ function renderCandidates() {
             </td>
         </tr>`;
     }).join('');
+}
+
+async function getFreshHrAuthHeaders() {
+    const user = JSON.parse(localStorage.getItem('simpatico_user') || '{}');
+    const tenantId = typeof getCompanyId === 'function'
+        ? getCompanyId()
+        : (user.company_id || user.tenant_id || window.SIMPATICO_CONFIG?.tenantId || 'default');
+    let token = '';
+    const dbForSession = (typeof getSupabaseClient === 'function' ? getSupabaseClient() : null) || window.SimpaticoDB || window._supabaseClient;
+    if (dbForSession?.auth?.getSession) {
+        try {
+            const { data: sessionData } = await dbForSession.auth.getSession();
+            token = sessionData?.session?.access_token || '';
+        } catch (e) {}
+    }
+    if (!token && typeof getAuthToken === 'function') token = getAuthToken();
+    if (!token) token = localStorage.getItem('simpatico_token') || '';
+    const headers = { 'X-Tenant-ID': tenantId };
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    if (window.SIMPATICO_CONFIG?.supabaseAnonKey) headers['apikey'] = window.SIMPATICO_CONFIG.supabaseAnonKey;
+    return headers;
+}
+
+function revokeActiveResumeBlob() {
+    if (window._activeResumeBlobUrl) {
+        try { URL.revokeObjectURL(window._activeResumeBlobUrl); } catch (e) {}
+        window._activeResumeBlobUrl = null;
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const modalEl = document.getElementById('resumeViewerModal');
+    if (modalEl) {
+        modalEl.addEventListener('hidden.bs.modal', () => {
+            const frame = document.getElementById('resumeViewerFrame');
+            if (frame) frame.src = 'about:blank';
+            revokeActiveResumeBlob();
+        });
+    }
+});
+
+async function viewCandidateResume(appId) {
+    const allApps = (appData.job_applications || appData.applications || []);
+    const app = allApps.find(a => String(a.id) === String(appId));
+    if (!app) {
+        showToast('Application record not found', 'error');
+        return;
+    }
+
+    const candName = app.candidate_name || app.candidateName || 'Candidate';
+    const rawUrl = (app.resume_url || app.resumeLink || '').trim();
+    const resumeText = (app.resume_text || '').trim();
+    const safeFileBase = candName.replace(/[^a-z0-9]/gi, '_') || 'Candidate';
+
+    const titleEl = document.getElementById('resumeViewerTitle');
+    const metaEl = document.getElementById('resumeViewerMeta');
+    const loadingEl = document.getElementById('resumeViewerLoading');
+    const frameEl = document.getElementById('resumeViewerFrame');
+    const fallbackEl = document.getElementById('resumeViewerFallback');
+    const noticeEl = document.getElementById('resumeViewerNotice');
+    const textBoxEl = document.getElementById('resumeViewerTextBox');
+    const openTabBtn = document.getElementById('resumeViewerOpenTabBtn');
+    const dlBtn = document.getElementById('resumeViewerDownloadBtn');
+
+    revokeActiveResumeBlob();
+    if (titleEl) titleEl.innerHTML = `<i class="fas fa-file-pdf me-2" style="color:var(--primary)"></i>Resume — ${escapeHtml(candName)}`;
+    if (metaEl) metaEl.textContent = app.candidate_email ? `${app.candidate_email}` : '';
+    if (loadingEl) loadingEl.style.display = 'block';
+    if (frameEl) { frameEl.style.display = 'none'; frameEl.src = 'about:blank'; }
+    if (fallbackEl) fallbackEl.style.display = 'none';
+    if (textBoxEl) { textBoxEl.style.display = 'none'; textBoxEl.textContent = ''; }
+    if (openTabBtn) openTabBtn.style.display = 'none';
+    if (dlBtn) dlBtn.style.display = 'none';
+
+    const modalEl = document.getElementById('resumeViewerModal');
+    const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+    modal.show();
+
+    const showFallback = (msgHtml) => {
+        if (loadingEl) loadingEl.style.display = 'none';
+        if (fallbackEl) fallbackEl.style.display = 'block';
+        if (noticeEl) noticeEl.innerHTML = msgHtml;
+        if (resumeText && textBoxEl) {
+            textBoxEl.textContent = resumeText;
+            textBoxEl.style.display = 'block';
+        }
+    };
+
+    const showResolvedUrl = (displayUrl, downloadUrl, fileName, canEmbedInFrame) => {
+        if (loadingEl) loadingEl.style.display = 'none';
+        if (openTabBtn && displayUrl) {
+            openTabBtn.href = displayUrl;
+            openTabBtn.style.display = 'inline-flex';
+        }
+        if (dlBtn && (downloadUrl || displayUrl)) {
+            dlBtn.href = downloadUrl || displayUrl;
+            dlBtn.download = fileName || `${safeFileBase}_Resume.pdf`;
+            dlBtn.style.display = 'inline-flex';
+        }
+        if (canEmbedInFrame && frameEl && displayUrl) {
+            frameEl.src = displayUrl;
+            frameEl.style.display = 'block';
+        } else {
+            showFallback(`<i class="fas fa-info-circle me-1" style="color:var(--primary);"></i>Document ready. Use <strong>Open in New Tab</strong> or <strong>Download CV</strong> below.${resumeText ? '<div class="mt-2" style="font-weight:600;">Resume Summary / Extracted Text:</div>' : ''}`);
+        }
+    };
+
+    if (!rawUrl) {
+        if (resumeText) {
+            showFallback('<strong>No PDF file was attached to this application.</strong> Showing submitted resume text:');
+        } else {
+            showFallback('No resume file or text was provided for this application.');
+        }
+        return;
+    }
+
+    // Case 1: Inline data: URI — convert to Blob URL so Chrome never blocks top-frame or iframe navigation
+    if (rawUrl.startsWith('data:')) {
+        try {
+            const parts = rawUrl.split(',');
+            const mimeMatch = parts[0].match(/data:([^;]+)/);
+            const mime = mimeMatch ? mimeMatch[1] : 'application/pdf';
+            const bin = atob(parts[1] || '');
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            const blob = new Blob([bytes], { type: mime });
+            const blobUrl = URL.createObjectURL(blob);
+            window._activeResumeBlobUrl = blobUrl;
+            const ext = mime.includes('pdf') ? 'pdf' : (mime.includes('word') ? 'docx' : 'bin');
+            showResolvedUrl(blobUrl, blobUrl, `${safeFileBase}_Resume.${ext}`, mime.includes('pdf') || mime.startsWith('image/') || mime.startsWith('text/'));
+        } catch (e) {
+            showFallback(`Unable to decode inline resume data (${escapeHtml(e.message)}).`);
+        }
+        return;
+    }
+
+    // Case 2: Standard public HTTP(S) URL
+    if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+        const cleanExt = (rawUrl.split('?')[0].split('.').pop() || '').toLowerCase();
+        const isOffice = cleanExt === 'doc' || cleanExt === 'docx';
+        const embedUrl = isOffice
+            ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(rawUrl)}`
+            : rawUrl;
+        showResolvedUrl(embedUrl, rawUrl, `${safeFileBase}_Resume.${cleanExt || 'pdf'}`, true);
+        if (openTabBtn) openTabBtn.href = rawUrl;
+        return;
+    }
+
+    // Case 3: private://hr-documents/... or relative storage key -> resolve via authenticated Worker
+    try {
+        const workerUrl = window.SIMPATICO_CONFIG?.workerUrl || 'https://simpatico-hr-ats.simpaticohrconsultancy.workers.dev';
+        const headers = await getFreshHrAuthHeaders();
+        const qs = `app_id=${encodeURIComponent(appId)}&url=${encodeURIComponent(rawUrl)}`;
+
+        // Stream directly into a Blob URL so Chrome renders PDFs natively without X-Frame or blank-tab issues
+        const streamRes = await fetch(`${workerUrl}/recruitment/resume?${qs}&stream=1`, { headers });
+        if (streamRes.ok) {
+            const ctype = (streamRes.headers.get('Content-Type') || '').toLowerCase();
+            if (!ctype.includes('application/json')) {
+                const blob = await streamRes.blob();
+                const blobUrl = URL.createObjectURL(blob);
+                window._activeResumeBlobUrl = blobUrl;
+                const fileExt = (rawUrl.split('?')[0].split('.').pop() || 'pdf').toLowerCase();
+                const canEmbed = ctype.includes('pdf') || ctype.startsWith('image/') || ctype.startsWith('text/');
+                showResolvedUrl(blobUrl, blobUrl, `${safeFileBase}_Resume.${fileExt}`, canEmbed);
+                return;
+            }
+        }
+
+        // Fallback: ask Worker for short-lived signed HTTPS URL
+        const metaRes = await fetch(`${workerUrl}/recruitment/resume?${qs}`, { headers });
+        const metaJson = await metaRes.json().catch(() => null);
+        const signedUrl = metaJson?.data?.signedUrl || metaJson?.signedUrl;
+        if (metaRes.ok && signedUrl && (signedUrl.startsWith('http://') || signedUrl.startsWith('https://'))) {
+            const fileName = metaJson?.data?.fileName || `${safeFileBase}_Resume.pdf`;
+            const fileExt = (fileName.split('.').pop() || 'pdf').toLowerCase();
+            showResolvedUrl(signedUrl, signedUrl, fileName, fileExt === 'pdf' || fileExt === 'png' || fileExt === 'jpg' || fileExt === 'jpeg');
+            return;
+        }
+
+        const errMsg = metaJson?.error?.message || `Storage error (${streamRes.status})`;
+        showFallback(`Could not load resume file: <strong>${escapeHtml(errMsg)}</strong>.${resumeText ? '<div class="mt-2" style="font-weight:600;">Submitted Resume Details:</div>' : ''}`);
+    } catch (err) {
+        showFallback(`Unable to retrieve private resume file (${escapeHtml(err.message)}).${resumeText ? '<div class="mt-2" style="font-weight:600;">Submitted Resume Details:</div>' : ''}`);
+    }
 }
 
 function updateAppStatus(appId, newStatus) {
