@@ -5070,7 +5070,7 @@ Return ONLY valid JSON in format: {"match_score": 85, "reason": "Brief 1-sentenc
       autoInterview = false;
     }
 
-    const baseUrl = env.FRONTEND_URL || "https://simpaticohr.github.io";
+    const baseUrl = env.FRONTEND_URL || "https://simpaticohr.in";
     const meetingLink = `${baseUrl}/interview/proctored-room.html?token=${interviewToken}`;
 
     try {
@@ -12047,7 +12047,7 @@ async function autoProgressPipeline(env, iv, score, patch) {
     console.log(`[Pipeline] Auto-created round ${nextRoundNum} interview: ${nextIv?.id}, token: ${nextToken.slice(0, 8)}...`);
 
     // 5. Send next-round invitation email with .ICS
-    const baseUrl = env.FRONTEND_URL || "https://simpaticohr.github.io";
+    const baseUrl = env.FRONTEND_URL || "https://simpaticohr.in";
     const isHumanRound = nextConfig.type === "human" || nextConfig.type === "panel";
     const meetingLink = isHumanRound
       ? `${baseUrl}/interview/schedule.html?token=${nextToken}`
@@ -12215,7 +12215,7 @@ async function handleBookSlot(request, env, ctx) {
   });
 
   // Generate .ICS
-  const baseUrl = env.FRONTEND_URL || "https://simpaticohr.github.io";
+  const baseUrl = env.FRONTEND_URL || "https://simpaticohr.in";
   const meetingLink = `${baseUrl}/interview/proctored-room.html?token=${token}`;
   const icsContent = generateICS({
     summary: `Interview: ${iv.interview_role || "Position"} - ${iv.candidate_name || "Candidate"}`,
@@ -13807,7 +13807,9 @@ async function handleGenerateCertId(request, env, ctx) {
   try {
     const body = (await safeJson(request)) || {};
     const type = (body.type || "hrm").toLowerCase();
-    const prefix = type === "intern" ? "SHR-INT" : (type === "exp" || type === "recruiter" ? "SHR-EXP" : "SHR-HRM");
+    const prefix = type === "ta" || type === "ta-cert"
+      ? "SHR-TA"
+      : (type === "intern" ? "SHR-INT" : (type === "exp" || type === "recruiter" ? "SHR-EXP" : "SHR-HRM"));
 
     const counterKey = "academy_cert_counter:global";
     const currentCount = parseInt((await env.HR_KV.get(counterKey)) || "0", 10);
@@ -14386,52 +14388,78 @@ function computeExamTokenChecksum(str) {
 async function handleExamTokenIssue(request, env, ctx) {
   const body = (await safeJson(request)) || {};
   const {
+    tokenId: clientTokenId = "",
+    rawId: clientRawId = "",
     studentName = "Student Candidate",
     studentId = "SP-" + Date.now().toString().slice(-6),
     studentPhone = "",
     studentEmail = "",
     examCode = "HR-TA-601",
+    examTitle = "",
+    questionCount = 0,
+    directUrl = "",
     durationMinutes = 60,
-    validHours = 24
+    validHours = 24,
+    issuedAt: clientIssuedAt = 0,
+    expiresAt: clientExpiresAt = 0
   } = body;
 
   try {
-    const rawId = Math.random().toString(36).substring(2, 8).toUpperCase();
     const cleanExam = examCode.replace(/[^A-Za-z0-9]/g, "").slice(0, 8).toUpperCase();
+    const parsedHours = parseInt(validHours, 10) || 24;
+    const parsedDur = parseInt(durationMinutes, 10) || (cleanExam.includes("TA") ? 60 : 90);
+    const hasValidClientToken = typeof clientTokenId === "string" && /^EXAM-[A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+$/i.test(clientTokenId.trim());
+
+    const rawId = hasValidClientToken && clientRawId
+      ? String(clientRawId).trim().toUpperCase()
+      : Math.random().toString(36).substring(2, 8).toUpperCase();
     const iatMinutes = Math.floor(Date.now() / 60000);
-    const expMinutes = iatMinutes + (parseInt(validHours, 10) * 60);
+    const expMinutes = iatMinutes + (parsedHours * 60);
 
     const payload = `${rawId}|${cleanExam}|${studentId.trim()}|${expMinutes}`;
     const chk = computeExamTokenChecksum(payload);
-    const fullToken = `EXAM-${cleanExam}-${rawId}-${chk}`;
+    const fullToken = hasValidClientToken ? clientTokenId.trim().toUpperCase() : `EXAM-${cleanExam}-${rawId}-${chk}`;
 
+    const nowTs = Date.now();
+    const resolvedIssuedAt = (typeof clientIssuedAt === "number" && clientIssuedAt > 0) ? clientIssuedAt : nowTs;
+    const resolvedExpiresAt = (typeof clientExpiresAt === "number" && clientExpiresAt > nowTs)
+      ? clientExpiresAt
+      : (nowTs + parsedHours * 3600000);
+
+    const isTa = examCode === "HR-TA-601" || cleanExam.includes("TA");
     const record = {
       tokenId: fullToken,
       rawId,
       examCode,
+      examTitle: examTitle || (isTa ? "Talent Acquisition & Recruitment Mastery (HR-TA-601)" : "Executive International HRM Diploma (HRM-DIP-501)"),
+      questionCount: parseInt(questionCount, 10) || (isTa ? 30 : 50),
       studentName: studentName.trim(),
       studentId: studentId.trim(),
       studentPhone: studentPhone.trim(),
       studentEmail: studentEmail.trim(),
-      durationMinutes: parseInt(durationMinutes, 10) || 60,
-      validHours: parseInt(validHours, 10) || 24,
-      issuedAt: Date.now(),
-      expiresAt: Date.now() + (parseInt(validHours, 10) * 3600000),
+      durationMinutes: parsedDur,
+      validHours: parsedHours,
+      directUrl: directUrl || "",
+      issuedAt: resolvedIssuedAt,
+      expiresAt: resolvedExpiresAt,
       used: false,
       consumedAt: null,
       startedAt: null,
+      result: null,
       score: null,
       status: "active"
     };
 
     if (env.HR_KV) {
       await env.HR_KV.put(`exam_token:${fullToken}`, JSON.stringify(record), {
-        expirationTtl: Math.max(3600, parseInt(validHours, 10) * 3600 * 2)
+        expirationTtl: Math.max(3600, parsedHours * 3600 * 2)
       });
 
       const listKey = "academy_exam_tokens_list";
       const rawList = (await env.HR_KV.get(listKey, { type: "json" })) || [];
-      rawList.unshift(record);
+      const existingIdx = rawList.findIndex(t => t.tokenId === fullToken);
+      if (existingIdx >= 0) rawList[existingIdx] = record;
+      else rawList.unshift(record);
       await env.HR_KV.put(listKey, JSON.stringify(rawList.slice(0, 300)), { expirationTtl: 365 * 86400 });
     }
 
@@ -14444,28 +14472,33 @@ async function handleExamTokenIssue(request, env, ctx) {
 
 async function handleExamTokenVerify(request, env, ctx) {
   const body = (await safeJson(request)) || {};
-  const token = (body.token || "").trim();
+  const token = (body.token || "").trim().toUpperCase();
   if (!token) return apiResponse({ valid: false, reason: "MISSING_TOKEN", message: "Examination token is required." }, 400);
+
+  const parts = token.split("-");
+  if (parts.length < 4 || parts[0] !== "EXAM") {
+    return apiResponse({ valid: false, reason: "INVALID_FORMAT", message: "Malformed or unrecognized examination token." }, 400);
+  }
 
   try {
     let record = null;
     if (env.HR_KV) {
       record = await env.HR_KV.get(`exam_token:${token}`, { type: "json" });
-    }
-
-    if (!record) {
-      const parts = token.split("-");
-      if (parts.length >= 4 && parts[0] === "EXAM") {
-        const cleanExam = parts[1];
-        record = {
-          tokenId: token,
-          examCode: cleanExam.includes("TA") ? "HR-TA-601" : "HRM-DIP-501",
-          status: "active",
-          used: false
-        };
-      } else {
-        return apiResponse({ valid: false, reason: "INVALID_FORMAT", message: "Malformed or unrecognized examination token." }, 400);
+      if (!record) {
+        return apiResponse({
+          valid: false,
+          reason: "NOT_FOUND",
+          message: "Examination access pass was not found or has expired in the server registry. Please request a valid pass from Academy Administration."
+        }, 404);
       }
+    } else {
+      const cleanExam = parts[1];
+      record = {
+        tokenId: token,
+        examCode: cleanExam.includes("TA") ? "HR-TA-601" : "HRM-DIP-501",
+        status: "active",
+        used: false
+      };
     }
 
     if (record.used || record.status === "consumed") {
@@ -14495,37 +14528,59 @@ async function handleExamTokenVerify(request, env, ctx) {
 
 async function handleExamTokenConsume(request, env, ctx) {
   const body = (await safeJson(request)) || {};
-  const token = (body.token || "").trim();
+  const token = (body.token || "").trim().toUpperCase();
   if (!token) return apiResponse({ error: "Token required" }, 400);
 
   try {
+    const resolvedCorrect = body.correctCount !== undefined ? body.correctCount : body.answersSummary?.correct;
+    const resolvedTotal = body.totalQuestions !== undefined ? body.totalQuestions : body.answersSummary?.total;
+    let updatedRecord = { tokenId: token };
+
     if (env.HR_KV) {
-      let record = await env.HR_KV.get(`exam_token:${token}`, { type: "json" }) || { tokenId: token };
-      record.used = true;
-      record.status = "consumed";
-      record.consumedAt = Date.now();
-      record.result = {
-        scorePercent: body.scorePercent,
-        correctCount: body.correctCount,
-        totalQuestions: body.totalQuestions,
-        grade: body.grade,
-        status: body.status || "Submitted"
+      let record = (await env.HR_KV.get(`exam_token:${token}`, { type: "json" })) || {};
+      const listKey = "academy_exam_tokens_list";
+      const rawList = (await env.HR_KV.get(listKey, { type: "json" })) || [];
+      const listIdx = rawList.findIndex(t => (t.tokenId || "").toUpperCase() === token);
+      if (!record.tokenId && listIdx >= 0) record = { ...rawList[listIdx] };
+
+      const isRevoked = body.reason === "REVOKED_BY_FACULTY";
+      record = {
+        ...record,
+        tokenId: token,
+        studentId: record.studentId || body.studentId || "SP-CANDIDATE",
+        studentName: record.studentName || body.studentName || "Candidate",
+        examCode: record.examCode || body.examCode || (token.includes("TA") ? "HR-TA-601" : "HRM-DIP-501"),
+        used: true,
+        status: "consumed",
+        revoked: isRevoked,
+        reason: body.reason || null,
+        consumedAt: Date.now(),
+        result: isRevoked ? null : {
+          scorePercent: Number(body.scorePercent ?? 0),
+          correctCount: resolvedCorrect ?? null,
+          totalQuestions: resolvedTotal ?? null,
+          grade: body.grade || null,
+          status: body.status || "Submitted",
+          timeTakenMinutes: body.timeTakenMinutes || null,
+          domainStats: body.domainStats || null,
+          tabSwitches: Number(body.tabSwitches || 0),
+          submittedAt: body.submittedAt || new Date().toISOString()
+        },
+        score: isRevoked ? null : Number(body.scorePercent ?? 0)
       };
 
       await env.HR_KV.put(`exam_token:${token}`, JSON.stringify(record), { expirationTtl: 365 * 86400 });
 
-      const listKey = "academy_exam_tokens_list";
-      const rawList = (await env.HR_KV.get(listKey, { type: "json" })) || [];
-      const idx = rawList.findIndex(t => t.tokenId === token);
-      if (idx >= 0) {
-        rawList[idx] = { ...rawList[idx], ...record };
+      if (listIdx >= 0) {
+        rawList[listIdx] = { ...rawList[listIdx], ...record };
       } else {
         rawList.unshift(record);
       }
       await env.HR_KV.put(listKey, JSON.stringify(rawList.slice(0, 300)), { expirationTtl: 365 * 86400 });
+      updatedRecord = record;
     }
 
-    return apiResponse({ success: true, message: "Examination token successfully consumed and recorded." });
+    return apiResponse({ success: true, message: "Examination token successfully consumed and recorded.", record: updatedRecord });
   } catch (err) {
     console.warn("[Exam Token Consume] Error:", err.message);
     return apiResponse({ error: err.message }, 500);

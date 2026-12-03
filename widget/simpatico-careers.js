@@ -3,7 +3,7 @@
  * 
  * Usage:
  * <div id="simpatico-careers-widget" data-company-id="YOUR_COMPANY_ID"></div>
- * <script src="https://simpaticohr.github.io/widget/simpatico-careers.js"></script>
+ * <script src="https://simpaticohr.in/widget/simpatico-careers.js"></script>
  */
 
 (function() {
@@ -14,7 +14,7 @@
     const companyId = container.getAttribute('data-company-id');
     // Using the Cloudflare Worker URL or the configured local/prod API
     const apiUrl = container.getAttribute('data-api-url') || 'https://backend.simpaticohr.workers.dev';
-    const atsUrl = container.getAttribute('data-ats-url') || 'https://simpaticohr.github.io';
+    const atsUrl = container.getAttribute('data-ats-url') || 'https://simpaticohr.in';
     
     if (!companyId) {
       container.innerHTML = '<p style="color: #ef4444; font-family: sans-serif;">Error: Simpatico Careers Widget missing data-company-id attribute.</p>';

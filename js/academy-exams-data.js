@@ -1,5 +1,5 @@
 /**
- * academy-exams-data.js — Simpatico HR Academy
+ * academy-exams-data.js — Simpatico Academy
  * Comprehensive Examination Engine & Official Question Banks
  * 
  * Contains:
@@ -23,12 +23,12 @@ const HR_TA_601_EXAM = {
     "A minimum score of 70% is required to obtain the Verified Professional Certificate in Talent Acquisition & Recruitment Mastery."
   ],
   sections: [
-    { id: 1, name: "Workforce Planning & Intake Architecture", weight: "16%" },
-    { id: 2, name: "Employer Branding, EVP & Inbound Channels", weight: "16%" },
-    { id: 3, name: "Boolean Logic & Deep Web Sourcing", weight: "17%" },
-    { id: 4, name: "Structured Interviewing, STAR & Bias Mitigation", weight: "17%" },
-    { id: 5, name: "Offer Structuring, Benchmarking & Pre-Boarding", weight: "17%" },
-    { id: 6, name: "Recruitment Tech, AI Ethics & Talent KPIs", weight: "17%" }
+    { id: 1, name: "Workforce Planning & Intake Architecture", weight: "16%", description: "TA vs. Recruitment, hiring lifecycle, headcount/attrition forecasting, intake calibration, inclusive JDs." },
+    { id: 2, name: "Employer Branding, EVP & Inbound Channels", weight: "16%", description: "5-pillar EVP, candidate personas, multi-channel job boards, referral ROI, frictionless mobile CX & cNPS." },
+    { id: 3, name: "Boolean Logic & Deep Web Sourcing", weight: "17%", description: "Boolean operators, Google LinkedIn/GitHub X-Ray strings, passive outreach hooks, ethical DEI pipelines." },
+    { id: 4, name: "Structured Interviewing, STAR & Bias Mitigation", weight: "17%", description: "20-min 5-10-5 phone screens, STAR 20-15-45-20 probing, work-sample validity, halo & affinity bias mitigation." },
+    { id: 5, name: "Offer Structuring, Benchmarking & Pre-Boarding", weight: "17%", description: "TTC & P50 benchmarking, counteroffer strategy, notice-period pre-boarding cadence, 30-60-90 onboarding." },
+    { id: 6, name: "Recruitment Tech, AI Ethics & Talent KPIs", weight: "17%", description: "ATS/CRM pipelines, AI EU/NYC compliance boundaries, Time-to-Fill, Cost-per-Hire, conversion bottlenecks & QoH." }
   ],
   questions: [
     // ── SECTION 1: WORKFORCE PLANNING & INTAKE (Weeks 1) ──
@@ -1224,6 +1224,26 @@ const HRM_DIPLOMA_EXAM = {
     }
   ]
 };
+
+// Normalize section/domain metadata across both official exams so Studio filters & rubrics stay synced
+HR_TA_601_EXAM.questions.forEach(function(q) {
+  if (!q.domain && q.section) q.domain = q.section;
+  if (!q.section && q.domain) q.section = q.domain;
+});
+
+const _dipDomainMap = {
+  "Strategic HRM & Org Architecture": "Strategic HRM & Organizational Architecture",
+  "International Talent Acquisition": "International Talent Acquisition & Competency Modeling",
+  "UAE & GCC Labor Law Compliance": "UAE & GCC Labor Law Compliance (Decree 33/2021)",
+  "Compensation, Rewards & Payroll": "Compensation, Total Rewards & Payroll Administration",
+  "Performance Management, OKRs & ER": "Performance Management, OKRs, ER & POSH",
+  "Enterprise HRIS & People Analytics": "Enterprise HRIS, People Analytics & Statutory Auditing"
+};
+HRM_DIPLOMA_EXAM.questions.forEach(function(q) {
+  const mapped = _dipDomainMap[q.domain] || q.domain || q.section;
+  q.domain = mapped;
+  q.section = mapped;
+});
 
 // Export to window global scope
 window.HR_TA_601_EXAM = HR_TA_601_EXAM;

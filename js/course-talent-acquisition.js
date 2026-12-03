@@ -1,5 +1,5 @@
 /**
- * course-talent-acquisition.js — Simpatico HR Academy
+ * course-talent-acquisition.js — Simpatico Academy
  * Complete Professional Certificate Curriculum: HR-TA-601
  * Title: Talent Acquisition & Recruitment Mastery
  * 6-Week End-to-End Syllabus: Workforce Planning, Boolean Sourcing, Structured Interviewing & AI Analytics
@@ -10,7 +10,7 @@ const HR_TA_601_COURSE = {
   courseCode: "HR-TA-601",
   title: "Talent Acquisition & Recruitment Mastery",
   subtitle: "A 6-Week End-to-End Syllabus: Workforce Planning, Boolean Sourcing, Structured Interviewing & AI Analytics",
-  institution: "Simpatico HR Academy",
+  institution: "Simpatico Academy",
   instructor: "Senior Talent Acquisition & Recruitment Leadership Faculty",
   duration: "6 Weeks (36 Hours)",
   format: "3 Hours Live Seminar Instruction + 3 Hours Applied Lab Workshops per week",

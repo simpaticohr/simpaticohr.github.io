@@ -4907,7 +4907,7 @@ Return ONLY valid JSON in format: {"match_score": 85, "reason": "Brief 1-sentenc
       autoInterview = false;
     }
 
-    const baseUrl = env.FRONTEND_URL || "https://simpaticohr.github.io";
+    const baseUrl = env.FRONTEND_URL || "https://simpaticohr.in";
     const meetingLink = `${baseUrl}/interview/proctored-room.html?token=${interviewToken}`;
 
     try {
@@ -11861,7 +11861,7 @@ async function autoProgressPipeline(env, iv, score, patch) {
     console.log(`[Pipeline] Auto-created round ${nextRoundNum} interview: ${nextIv?.id}, token: ${nextToken.slice(0, 8)}...`);
 
     // 5. Send next-round invitation email with .ICS
-    const baseUrl = env.FRONTEND_URL || "https://simpaticohr.github.io";
+    const baseUrl = env.FRONTEND_URL || "https://simpaticohr.in";
     const isHumanRound = nextConfig.type === "human" || nextConfig.type === "panel";
     const meetingLink = isHumanRound
       ? `${baseUrl}/interview/schedule.html?token=${nextToken}`
@@ -12029,7 +12029,7 @@ async function handleBookSlot(request, env, ctx) {
   });
 
   // Generate .ICS
-  const baseUrl = env.FRONTEND_URL || "https://simpaticohr.github.io";
+  const baseUrl = env.FRONTEND_URL || "https://simpaticohr.in";
   const meetingLink = `${baseUrl}/interview/proctored-room.html?token=${token}`;
   const icsContent = generateICS({
     summary: `Interview: ${iv.interview_role || "Position"} - ${iv.candidate_name || "Candidate"}`,
