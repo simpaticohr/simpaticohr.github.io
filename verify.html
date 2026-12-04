@@ -308,13 +308,19 @@
       </button>
     </form>
     <div class="verify-hint">
-      Valid formats: <code>SHR-HRM-YYYY-XXXX</code>, <code>SHR-INT-YYYY-XXXX</code>, <code>SHR-EXP-YYYY-XXXX</code>
+      Valid formats: <code>SHR-TA-YYYY-XXXXX</code>, <code>SHR-HRM-YYYY-XXXXX</code>, <code>SHR-INT-YYYY-XXXXX</code>, <code>SHR-EXP-YYYY-XXXXX</code>, <code>SIMP-CERT-...</code>
     </div>
 
     <div id="verifyIdleState" class="lookup-box">
       <i class="fas fa-shield-alt" style="font-size:1.8rem;color:var(--gold);margin-bottom:10px;display:block;"></i>
       <strong style="color:#fff;display:block;margin-bottom:6px;font-size:0.98rem;">Enter a Credential ID to Verify</strong>
       Employers, recruiters, and HR teams can validate Simpatico HR Academy graduation diplomas and internship certificates above.
+    </div>
+
+    <div id="verifyLoadingState" class="lookup-box" style="display:none;">
+      <i class="fas fa-spinner fa-spin" style="font-size:1.8rem;color:var(--gold);margin-bottom:10px;display:block;"></i>
+      <strong style="color:#fff;display:block;margin-bottom:6px;font-size:0.98rem;">Verifying Against Online Registry...</strong>
+      Checking Simpatico HR Academy's authoritative credential database.
     </div>
 
     <div id="verifyNotFound" style="display:none;margin-bottom:24px;">
@@ -393,12 +399,28 @@
 </div>
 
 <script>
+const VERIFY_API_BASE = 'https://simpatico-hr-ats.simpaticohrconsultancy.workers.dev';
+
 const ISSUED_ACADEMY_RECORDS = [
   {
     id: 'SHR-HRM-2026-8941',
     name: 'Muhemmed Mishhab',
     title: 'Executive Diploma in International HRM',
+    certType: 'HRM Certificate',
+    grade: 'Distinction (Grade A+)',
+    duration: '5 Months (32 Interactive Sessions)',
     date: '2026-09-04',
+    kind: 'academy'
+  },
+  {
+    id: 'SHR-TA-2026-00066',
+    name: 'MALAVIKA N',
+    title: 'Certificate in Talent Acquisition & Recruitment Mastery (HR-TA-601)',
+    certType: 'TA Mastery Certificate',
+    specialization: 'Workforce Planning • Boolean & X-Ray Sourcing • STAR Evaluation • AI Talent Analytics',
+    grade: 'Distinction (Grade A+)',
+    duration: '1.5 Months (6 Weeks • 36 Hours)',
+    date: '2026-12-04',
     kind: 'academy'
   }
 ];
@@ -413,12 +435,17 @@ function normalizeCredentialId(raw) {
 
 function formatVerifyDate(rawDate) {
   if (!rawDate) return '—';
-  const parsed = new Date(rawDate);
+  const ymd = String(rawDate).trim().match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);
+  const parsed = ymd
+    ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]))
+    : new Date(rawDate);
   if (isNaN(parsed.getTime())) return String(rawDate);
   return parsed.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-function findVerifiedCredential(queryId) {
+let verifyRequestSeq = 0;
+
+function findLocalVerifiedCredential(queryId) {
   const cleanId = normalizeCredentialId(queryId);
   if (!cleanId || cleanId === 'SIMP-VERIFIED') return null;
 
@@ -434,6 +461,10 @@ function findVerifiedCredential(queryId) {
           certId: acadMatch.id,
           name: acadMatch.student || acadMatch.name || 'Academy Graduate',
           role: acadMatch.title || 'Simpatico HR Academy Credential',
+          certType: acadMatch.certType || '',
+          grade: acadMatch.grade || '',
+          duration: acadMatch.duration || '',
+          specialization: acadMatch.specialization || '',
           date: acadMatch.date || '',
           kind: 'academy'
         };
@@ -448,6 +479,10 @@ function findVerifiedCredential(queryId) {
       certId: baselineMatch.id,
       name: baselineMatch.name,
       role: baselineMatch.title,
+      certType: baselineMatch.certType || '',
+      grade: baselineMatch.grade || '',
+      duration: baselineMatch.duration || '',
+      specialization: baselineMatch.specialization || '',
       date: baselineMatch.date,
       kind: 'academy'
     };
@@ -476,8 +511,60 @@ function findVerifiedCredential(queryId) {
   return null;
 }
 
-function renderVerifyResult(rawId) {
+async function findOnlineVerifiedCredential(queryId) {
+  const cleanId = normalizeCredentialId(queryId);
+  if (!cleanId || cleanId === 'SIMP-VERIFIED') return null;
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
+
+  try {
+    const res = await fetch(
+      `${VERIFY_API_BASE}/api/academy/verify-credential?id=${encodeURIComponent(cleanId)}`,
+      controller ? { signal: controller.signal } : {}
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const payload = (json && json.data && typeof json.data === 'object') ? json.data : json;
+    if (payload && payload.verified && payload.found && payload.record) {
+      const rec = payload.record;
+      return {
+        certId: rec.certId || rec.id || cleanId,
+        name: rec.name || rec.student || 'Academy Graduate',
+        role: rec.role || rec.title || 'Simpatico HR Academy Credential',
+        certType: rec.certType || '',
+        grade: rec.grade || '',
+        duration: rec.duration || '',
+        specialization: rec.specialization || '',
+        overall: typeof rec.overall === 'number' ? rec.overall : null,
+        date: rec.date || '',
+        kind: rec.kind || (typeof rec.overall === 'number' ? 'assessment' : 'academy')
+      };
+    }
+  } catch (e) {
+    console.warn('[Verify] Online registry lookup fallback:', e && e.message ? e.message : e);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+  return null;
+}
+
+function setScoreBadgeText(scoreEl, iconClass, textValue) {
+  if (!scoreEl) return;
+  scoreEl.textContent = '';
+  const icon = document.createElement('i');
+  icon.className = iconClass;
+  const span = document.createElement('span');
+  span.textContent = textValue;
+  scoreEl.appendChild(icon);
+  scoreEl.appendChild(document.createTextNode(' '));
+  scoreEl.appendChild(span);
+}
+
+async function renderVerifyResult(rawId) {
+  const seq = ++verifyRequestSeq;
   const idleEl = document.getElementById('verifyIdleState');
+  const loadingEl = document.getElementById('verifyLoadingState');
   const notFoundEl = document.getElementById('verifyNotFound');
   const resultEl = document.getElementById('verifyResultArea');
   const resetBtn = document.getElementById('btnVerifyReset');
@@ -488,6 +575,7 @@ function renderVerifyResult(rawId) {
 
   if (!trimmed) {
     if (idleEl) idleEl.style.display = 'block';
+    if (loadingEl) loadingEl.style.display = 'none';
     if (notFoundEl) notFoundEl.style.display = 'none';
     if (resultEl) resultEl.style.display = 'none';
     if (resetBtn) resetBtn.style.display = 'none';
@@ -495,14 +583,25 @@ function renderVerifyResult(rawId) {
   }
 
   if (idleEl) idleEl.style.display = 'none';
+  if (notFoundEl) notFoundEl.style.display = 'none';
+  if (resultEl) resultEl.style.display = 'none';
+  if (loadingEl) loadingEl.style.display = 'block';
   if (resetBtn) resetBtn.style.display = 'inline-flex';
 
-  const record = findVerifiedCredential(trimmed);
+  let record = await findOnlineVerifiedCredential(trimmed);
+  if (seq !== verifyRequestSeq) return;
+
+  if (!record) {
+    record = findLocalVerifiedCredential(trimmed);
+  }
+
+  if (loadingEl) loadingEl.style.display = 'none';
+
   if (!record) {
     if (resultEl) resultEl.style.display = 'none';
     if (notFoundEl) notFoundEl.style.display = 'block';
     const nfId = document.getElementById('notFoundIdDisplay');
-    if (nfId) nfId.textContent = trimmed.toUpperCase();
+    if (nfId) nfId.textContent = normalizeCredentialId(trimmed) || trimmed.toUpperCase();
     return;
   }
 
@@ -524,7 +623,7 @@ function renderVerifyResult(rawId) {
     const score = record.overall;
     const scoreGrade = score >= 90 ? 'DISTINCTION (A+)' : score >= 80 ? 'EXCELLENT' : score >= 70 ? 'ADVANCED' : 'COMPLETED';
     if (secondaryLbl) secondaryLbl.textContent = 'Overall Assessment Score';
-    if (scoreEl) scoreEl.innerHTML = `<i class="fas fa-award"></i> <span>${score}% — ${scoreGrade}</span>`;
+    setScoreBadgeText(scoreEl, 'fas fa-award', `${score}% — ${scoreGrade}`);
 
     let issueDate = new Date(record.date);
     if (isNaN(issueDate.getTime())) issueDate = new Date();
@@ -541,16 +640,26 @@ function renderVerifyResult(rawId) {
       }
     }
     if (authTitle) authTitle.textContent = 'Authenticated Assessment Record';
-    if (authDesc) authDesc.textContent = 'Credential verified against Simpatico HR Assessment Engine records.';
+    if (authDesc) authDesc.textContent = 'Credential verified against Simpatico HR Assessment Engine online registry.';
   } else {
-    if (secondaryLbl) secondaryLbl.textContent = 'Credential Type';
-    if (scoreEl) scoreEl.innerHTML = `<i class="fas fa-certificate"></i> <span>Academy Credential</span>`;
+    if (record.grade) {
+      if (secondaryLbl) secondaryLbl.textContent = 'Performance & Grade';
+      setScoreBadgeText(scoreEl, 'fas fa-award', record.grade);
+    } else {
+      if (secondaryLbl) secondaryLbl.textContent = 'Credential Type';
+      setScoreBadgeText(scoreEl, 'fas fa-certificate', record.certType || 'Academy Credential');
+    }
     if (validityEl) {
       validityEl.style.color = '#34d399';
       validityEl.innerHTML = `<i class="fas fa-shield-alt"></i> Permanent &middot; Active`;
     }
     if (authTitle) authTitle.textContent = 'Verified Simpatico HR Academy Credential';
-    if (authDesc) authDesc.textContent = 'Confirmed against Simpatico HR Academy graduation and internship credential records.';
+    if (authDesc) {
+      const details = [record.duration, record.specialization].filter(Boolean).join(' • ');
+      authDesc.textContent = details
+        ? `Confirmed against Simpatico HR Academy online registry (${details}).`
+        : 'Confirmed against Simpatico HR Academy graduation and internship online credential registry.';
+    }
   }
 }
 

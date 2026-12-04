@@ -3180,6 +3180,7 @@
             <input type="text" class="form-input" id="certCandidateName" value="Muhemmed Mishhab"
               oninput="updateCertPreview()">
           </div>
+          <input type="hidden" id="certCandidateId" value="">
 
           <div class="form-group">
             <label class="form-label">Certificate Title</label>
@@ -5573,7 +5574,8 @@
     const DEFAULT_REGISTRY = [
       { type: 'Receipt', id: 'SHR-REC-2026-0418', studentId: 'SIMP-HR-2026-108', student: 'Muhemmed Mishhab', phone: '+91 98471 23456', email: 'muhemmed.mishhab@gmail.com', city: 'Perinthalmanna, Kerala', course: '5-Month Executive International HRM Program', installment: 'First Installment (Admission & Modules 1-3)', title: '5-Month Executive HRM (1st Inst.)', amount: 10000, totalFee: 40000, prevPaid: 0, balance: 30000, payMode: 'UPI (GPay / PhonePe / Paytm)', utr: 'UPI/619283749102', dueDate: '2026-10-15', date: '2026-09-04' },
       { type: 'Receipt', id: 'SHR-REC-2026-0127', studentId: 'SIMP-HR-2026-127', student: 'Malavika N', password: 'Student#3577', phone: '9074811079', email: 'malavikan208@gmail.com', city: 'Kasaragod, Kerala', course: 'Talent Acquisition & Recruitment Mastery (HR-TA-601 — 6 Weeks)', installment: 'First Installment (50% Advance)', title: 'Talent Acquisition Mastery (1st Inst.)', amount: 6000, totalFee: 12000, prevPaid: 0, balance: 6000, payMode: 'UPI (GPay / PhonePe / Paytm)', utr: 'UPI/9074811079127', dueDate: '2026-12-03', date: '2026-11-03' },
-      { type: 'Certificate', id: 'SHR-HRM-2026-8941', studentId: 'SIMP-HR-2026-108', student: 'Muhemmed Mishhab', title: 'Executive Diploma in International HRM', amount: 40000, date: '2026-09-04' }
+      { type: 'Certificate', certType: 'HRM Certificate', id: 'SHR-HRM-2026-8941', studentId: 'SIMP-HR-2026-108', student: 'Muhemmed Mishhab', title: 'Executive Diploma in International HRM', grade: 'Distinction (Grade A+)', duration: '5 Months (32 Interactive Sessions)', amount: 40000, date: '2026-09-04', status: 'Completed' },
+      { type: 'Certificate', certType: 'TA Mastery Certificate', id: 'SHR-TA-2026-00066', studentId: 'SIMP-HR-2026-127', student: 'MALAVIKA N', title: 'Certificate in Talent Acquisition & Recruitment Mastery (HR-TA-601)', specialization: 'Workforce Planning • Boolean & X-Ray Sourcing • STAR Evaluation • AI Talent Analytics', grade: 'Distinction (Grade A+)', duration: '1.5 Months (6 Weeks • 36 Hours)', amount: 0, date: '2026-12-04', signatory: 'Faisal K', signatoryTitle: 'Founder & Managing Director', status: 'Completed' }
     ];
 
     // Seed Faculty Masterclass & Student Voice Practice Logs
@@ -5677,6 +5679,11 @@
           if (typeof populateExamStudentPicker === 'function') populateExamStudentPicker();
         } catch (e) {}
       }).catch(() => {});
+
+      // Sync locally saved certificates with online verification registry
+      try {
+        syncRegistryWithServer().catch(() => {});
+      } catch (e) {}
 
       // Cross-tab real-time sync for applications & enrollments
       try {
@@ -5792,6 +5799,7 @@
         stageToolbar.style.display = 'none';
         btnWhatsApp.style.display = 'none';
         renderRegistryTable();
+        syncRegistryWithServer().catch(() => {});
       } else if (mode === 'faculty') {
         if (facultyControls) facultyControls.style.display = 'block';
         if (facultyStage) {
@@ -7111,6 +7119,13 @@
     // ACTIONS: PRINT, PDF DOWNLOAD, WHATSAPP & SAVE
     // ═══════════════════════════════════════
     function printCurrentDoc() {
+      if (currentMode && currentMode.includes('cert')) {
+        const entry = buildCurrentCertRegistryEntry();
+        if (entry && entry.id && entry.student) {
+          upsertLocalAcademyRecord(entry);
+          syncCertificatesToOnlineRegistry([entry]).catch(() => {});
+        }
+      }
       window.print();
     }
 
@@ -7195,7 +7210,12 @@
       if (!cert) return;
 
       const name = document.getElementById('certCandidateName')?.value || 'Student';
-      const credId = document.getElementById('certCandidateId')?.value || 'Credential';
+      const credId = document.getElementById('certCredId')?.value || document.getElementById('certCandidateId')?.value || 'Credential';
+      const certEntry = buildCurrentCertRegistryEntry();
+      if (certEntry && certEntry.id && certEntry.student) {
+        upsertLocalAcademyRecord(certEntry);
+        syncCertificatesToOnlineRegistry([certEntry]).catch(() => {});
+      }
       const safeName = name.replace(/[^a-zA-Z0-9_-]/g, '_');
       const safeCred = credId.replace(/[^a-zA-Z0-9_-]/g, '_');
       const fileName = `Certificate_${safeCred}_${safeName}.pdf`;
@@ -7239,6 +7259,29 @@
     }
 
     function shareWhatsApp() {
+      if (currentMode && currentMode.includes('cert')) {
+        const entry = buildCurrentCertRegistryEntry();
+        if (entry && entry.id) {
+          upsertLocalAcademyRecord(entry);
+          syncCertificatesToOnlineRegistry([entry]).catch(() => {});
+        }
+        const candName = (entry && entry.student) || document.getElementById('certCandidateName')?.value || 'Candidate';
+        const certTitle = (entry && entry.title) || document.getElementById('certTitle')?.value || 'Simpatico HR Academy Certificate';
+        const credId = (entry && entry.id) || document.getElementById('certCredId')?.value || '';
+        const issueDate = formatDateDisplay((entry && entry.date) || document.getElementById('certDate')?.value || '');
+        const verifyLink = `https://simpaticohr.in/verify?id=${encodeURIComponent(credId)}`;
+        const certText =
+          `*Official Credential — Simpatico HR Academy*\n\n` +
+          `Congratulations *${candName}*!\n` +
+          `Your credential for *${certTitle}* has been issued and registered.\n\n` +
+          `• *Credential ID:* ${credId}\n` +
+          `• *Issued On:* ${issueDate}\n` +
+          `• *Online Verification:* ${verifyLink}\n\n` +
+          `Scan the QR code on your certificate or open the link above to verify anytime.`;
+        window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(certText)}`, '_blank');
+        return;
+      }
+
       const studentName = document.getElementById('studentName').value;
       const phone = document.getElementById('studentPhone').value.replace(/[^0-9]/g, '');
       const recNo = document.getElementById('recNo').value;
@@ -7276,8 +7319,116 @@
       window.open(waUrl, '_blank');
     }
 
-    function saveRecordToRegistry() {
+    function normalizeAcademyCredId(raw) {
+      return String(raw || '')
+        .trim()
+        .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+        .replace(/\s*-\s*/g, '-')
+        .toUpperCase();
+    }
+
+    function buildCurrentCertRegistryEntry() {
+      let certTypeTitle = 'HRM Certificate';
+      if (currentMode === 'ta-cert') certTypeTitle = 'TA Mastery Certificate';
+      else if (currentMode === 'intern-cert') certTypeTitle = 'Intern Certificate';
+      else if (currentMode === 'exp-cert') certTypeTitle = 'Experience Certificate';
+
+      const credId = normalizeAcademyCredId(document.getElementById('certCredId')?.value || '');
+      const candStudentId = (document.getElementById('certCandidateId')?.value || '').trim();
+      const candName = (document.getElementById('certCandidateName')?.value || '').trim();
+
+      return {
+        type: 'Certificate',
+        certType: certTypeTitle,
+        id: credId,
+        studentId: candStudentId,
+        student: candName,
+        title: (document.getElementById('certTitle')?.value || '').trim(),
+        specialization: (document.getElementById('certSpecialization')?.value || '').trim(),
+        citation: (document.getElementById('certCitation')?.value || '').trim(),
+        grade: (document.getElementById('certGrade')?.value || '').trim(),
+        duration: (document.getElementById('certDuration')?.value || '').trim(),
+        signatory: (document.getElementById('sig1Name')?.value || 'Faisal K').trim(),
+        signatoryTitle: (document.getElementById('sig1Role')?.value || 'Founder & Managing Director').trim(),
+        amount: 0,
+        date: document.getElementById('certDate')?.value || new Date().toISOString().split('T')[0],
+        status: 'Completed',
+        updatedAt: new Date().toISOString()
+      };
+    }
+
+    function upsertLocalAcademyRecord(entry) {
+      if (!entry || !entry.id) return [];
       const records = JSON.parse(localStorage.getItem('simpatico_academy_registry') || '[]');
+      const targetId = entry.type === 'Certificate' ? normalizeAcademyCredId(entry.id) : String(entry.id).trim().toUpperCase();
+      const idx = records.findIndex(r => r && String(r.id || '').trim().toUpperCase() === targetId && r.type === entry.type);
+      if (idx >= 0) {
+        records[idx] = { ...records[idx], ...entry };
+      } else {
+        records.unshift(entry);
+      }
+      localStorage.setItem('simpatico_academy_registry', JSON.stringify(records));
+      return records;
+    }
+
+    async function syncCertificatesToOnlineRegistry(entries) {
+      const certs = (Array.isArray(entries) ? entries : [entries]).filter(
+        e => e && e.type === 'Certificate' && e.id && (e.student || e.name)
+      );
+      if (!certs.length) return { success: false, savedCount: 0 };
+      const res = await fetch(`${ACADEMY_API_BASE}/api/academy/registry/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ records: certs })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      const data = (json && json.data) ? json.data : json;
+      return { success: !!(json && json.success), savedCount: data?.savedCount || certs.length };
+    }
+
+    async function syncRegistryWithServer() {
+      const localRecords = JSON.parse(localStorage.getItem('simpatico_academy_registry') || '[]');
+      const localCerts = localRecords.filter(r => r && r.type === 'Certificate' && r.id && r.student);
+      if (localCerts.length > 0) {
+        try {
+          await syncCertificatesToOnlineRegistry(localCerts);
+        } catch (e) {
+          console.warn('[Academy Registry] Background upload note:', e.message);
+        }
+      }
+      try {
+        const res = await fetch(`${ACADEMY_API_BASE}/api/academy/registry/list`);
+        if (!res.ok) return;
+        const json = await res.json();
+        const srvRecords = (json && json.data && Array.isArray(json.data.records))
+          ? json.data.records
+          : (Array.isArray(json?.records) ? json.records : []);
+        if (srvRecords.length > 0) {
+          const current = JSON.parse(localStorage.getItem('simpatico_academy_registry') || '[]');
+          const seenCertIds = new Set(
+            current.filter(r => r && r.type === 'Certificate').map(r => normalizeAcademyCredId(r.id))
+          );
+          let changed = false;
+          for (const srv of srvRecords) {
+            const nid = normalizeAcademyCredId(srv?.id || srv?.certId);
+            if (nid && !seenCertIds.has(nid)) {
+              seenCertIds.add(nid);
+              current.push({ ...srv, type: 'Certificate', id: nid, student: srv.student || srv.name });
+              changed = true;
+            }
+          }
+          if (changed) {
+            localStorage.setItem('simpatico_academy_registry', JSON.stringify(current));
+            renderRegistryTable(document.getElementById('registrySearchInput')?.value || '');
+          }
+        }
+      } catch (e) {
+        console.warn('[Academy Registry] Server fetch note:', e.message);
+      }
+    }
+
+    async function saveRecordToRegistry() {
       let newEntry = {};
 
       if (currentMode === 'receipt') {
@@ -7372,28 +7523,9 @@
           }).catch(e => console.warn('[Academy] Enrollment sync note:', e));
         }
       } else {
-        let certTypeTitle = 'HRM Certificate';
-        if (currentMode === 'intern-cert') certTypeTitle = 'Intern Certificate';
-        else if (currentMode === 'exp-cert') certTypeTitle = 'Experience Certificate';
-
-        const candStudentId = document.getElementById('certCandidateId')?.value || '';
-        const candName = document.getElementById('certCandidateName').value;
-
-        newEntry = {
-          type: 'Certificate',
-          certType: certTypeTitle,
-          id: document.getElementById('certCredId').value,
-          studentId: candStudentId,
-          student: candName,
-          title: document.getElementById('certTitle').value,
-          specialization: document.getElementById('certSpecialization')?.value || '',
-          citation: document.getElementById('certCitation')?.value || '',
-          signatory: document.getElementById('sig1Name')?.value || 'Faisal K',
-          signatoryTitle: document.getElementById('sig1Title')?.value || 'Founder & Managing Director',
-          amount: 0,
-          date: document.getElementById('certDate').value,
-          status: 'Completed'
-        };
+        newEntry = buildCurrentCertRegistryEntry();
+        const candStudentId = newEntry.studentId;
+        const candName = newEntry.student;
 
         // If issued to a registered student, elevate their status to Completed (Alumni)
         if (candStudentId) {
@@ -7431,8 +7563,20 @@
         }
       }
 
-      records.unshift(newEntry);
-      localStorage.setItem('simpatico_academy_registry', JSON.stringify(records));
+      upsertLocalAcademyRecord(newEntry);
+      renderRegistryTable(document.getElementById('registrySearchInput')?.value || '');
+
+      if (newEntry.type === 'Certificate') {
+        try {
+          const syncRes = await syncCertificatesToOnlineRegistry([newEntry]);
+          if (syncRes && syncRes.success) {
+            showToast(`✅ Credential ${newEntry.id} saved & synced to Online QR Verification Registry!`);
+            return;
+          }
+        } catch (err) {
+          console.warn('[Academy Registry] Online sync fallback:', err.message);
+        }
+      }
       showToast(`Record ${newEntry.id} saved to Academy Registry!`);
     }
 
@@ -7450,18 +7594,23 @@
         return;
       }
 
-      filtered.forEach((r, idx) => {
+      filtered.forEach((r) => {
         const tr = document.createElement('tr');
-        const badgeColor = r.type.includes('Receipt') ? '#3B82F6' : (r.type.includes('Experience') ? '#10B981' : (r.type.includes('Intern') ? '#8B5CF6' : '#D4AF37'));
+        const label = r.certType || r.type || 'Record';
+        const badgeColor = label.includes('Receipt') ? '#3B82F6' : (label.includes('Experience') ? '#10B981' : (label.includes('Intern') ? '#8B5CF6' : '#D4AF37'));
+        const safeIdArg = encodeURIComponent(r.id || '').replace(/'/g, '%27');
+        const verifyBtn = r.type === 'Certificate'
+          ? `<a class="zoom-btn" style="display:inline-flex; margin-right:6px; text-decoration:none; color:#34D399;" href="https://simpaticohr.in/verify?id=${safeIdArg}" target="_blank" title="Verify Online"><i class="fas fa-shield-alt"></i></a>`
+          : '';
         tr.innerHTML = `
-          <td><span style="background:${badgeColor}22; color:${badgeColor}; padding:3px 8px; border-radius:4px; font-weight:700; font-size:11px;">${r.type}</span></td>
+          <td><span style="background:${badgeColor}22; color:${badgeColor}; padding:3px 8px; border-radius:4px; font-weight:700; font-size:11px;">${label}</span></td>
           <td><strong style="font-family:monospace; color:#fff;">${r.id}</strong></td>
           <td><strong>${r.student}</strong></td>
           <td style="color:#94A3B8;">${r.title}</td>
           <td>${r.amount > 0 ? '₹' + r.amount.toLocaleString('en-IN') : '—'}</td>
           <td>${formatDateDisplay(r.date)}</td>
-          <td style="text-align:right;">
-            <button class="zoom-btn" style="display:inline-flex;" onclick="loadRecordFromRegistry(${idx})" title="Load & View"><i class="fas fa-external-link-alt"></i></button>
+          <td style="text-align:right; white-space:nowrap;">
+            ${verifyBtn}<button class="zoom-btn" style="display:inline-flex;" onclick="loadRecordFromRegistry(decodeURIComponent('${safeIdArg}'))" title="Load & View"><i class="fas fa-external-link-alt"></i></button>
           </td>
         `;
         tbody.appendChild(tr);
@@ -7472,9 +7621,11 @@
       renderRegistryTable(val);
     }
 
-    function loadRecordFromRegistry(idx) {
+    function loadRecordFromRegistry(recordIdOrIdx) {
       const records = JSON.parse(localStorage.getItem('simpatico_academy_registry') || '[]');
-      const item = records[idx];
+      const item = typeof recordIdOrIdx === 'number'
+        ? records[recordIdOrIdx]
+        : records.find(r => r && String(r.id || '').toUpperCase() === String(recordIdOrIdx || '').toUpperCase());
       if (!item) return;
 
       if (item.type === 'Receipt') {
@@ -7489,17 +7640,24 @@
         document.getElementById('recAmountPaid').value = item.amount;
         switchStudioMode('receipt');
       } else {
-        document.getElementById('certCredId').value = item.id;
-        document.getElementById('certCandidateName').value = item.student;
-        document.getElementById('certTitle').value = item.title;
-        document.getElementById('certDate').value = item.date;
-        if (item.type.includes('Intern')) {
-          switchStudioMode('intern-cert');
-        } else if (item.type.includes('Experience') || item.type.includes('Recruiter')) {
-          switchStudioMode('exp-cert');
-        } else {
-          switchStudioMode('hrm-cert');
-        }
+        const typeStr = `${item.certType || ''} ${item.type || ''} ${item.id || ''}`;
+        let targetMode = 'hrm-cert';
+        if (typeStr.includes('TA') || typeStr.includes('HR-TA-601')) targetMode = 'ta-cert';
+        else if (typeStr.includes('Intern') || typeStr.includes('-INT-')) targetMode = 'intern-cert';
+        else if (typeStr.includes('Experience') || typeStr.includes('Recruiter') || typeStr.includes('-EXP-')) targetMode = 'exp-cert';
+
+        document.getElementById('certCredId').value = item.id || '';
+        switchStudioMode(targetMode);
+        document.getElementById('certCredId').value = item.id || '';
+        document.getElementById('certCandidateName').value = item.student || '';
+        if (document.getElementById('certCandidateId')) document.getElementById('certCandidateId').value = item.studentId || '';
+        if (item.title) document.getElementById('certTitle').value = item.title;
+        if (item.specialization && document.getElementById('certSpecialization')) document.getElementById('certSpecialization').value = item.specialization;
+        if (item.citation && document.getElementById('certCitation')) document.getElementById('certCitation').value = item.citation;
+        if (item.grade && document.getElementById('certGrade')) document.getElementById('certGrade').value = item.grade;
+        if (item.duration && document.getElementById('certDuration')) document.getElementById('certDuration').value = item.duration;
+        if (item.date) document.getElementById('certDate').value = item.date;
+        updateCertPreview();
       }
     }
 
@@ -8035,10 +8193,10 @@
 
       document.getElementById('certCandidateName').value = lead.name;
       if (lead.program) document.getElementById('certTitle').value = lead.program;
-      if (lead.studentId) {
+      if (lead.studentId && document.getElementById('certCandidateId')) {
         document.getElementById('certCandidateId').value = lead.studentId;
       }
-      generateNewCertCredId();
+      generateNewCertId();
       switchStudioMode('hrm-cert');
       showToast(`Loaded ${lead.name} into Certificate Generator.`);
     }
@@ -12050,6 +12208,9 @@ _Join 5 mins prior • എല്ലാ വിദ്യാർത്ഥികള�
         const gradeStr = res.grade
           ? `${res.grade} — ${res.scorePercent}% (${res.correctCount ?? '?'}/${res.totalQuestions ?? (isTa ? 30 : 50)})`
           : (res.scorePercent !== undefined ? `${res.scorePercent}% Verified Pass` : 'Distinction (Grade A+)');
+        if (document.getElementById('certCandidateId')) {
+          document.getElementById('certCandidateId').value = p.studentId || '';
+        }
         switchStudioMode(isTa ? 'ta-cert' : 'hrm-cert');
         setTimeout(() => {
           if (isTa) {

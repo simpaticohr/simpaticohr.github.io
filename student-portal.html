@@ -7607,6 +7607,31 @@
       if (sigTitleEl) sigTitleEl.textContent = signatoryTitle;
 
       modal.style.display = 'flex';
+
+      // Refresh from online registry if student credential was issued from another device
+      if (typeof STUDENT_API_BASE === 'string' && (activeStudent.id || activeStudent.name)) {
+        (async function syncStudentCertFromOnlineRegistry() {
+          try {
+            const res = await fetch(`${STUDENT_API_BASE}/api/academy/registry/list`);
+            if (!res.ok) return;
+            const json = await res.json();
+            const records = (json && json.data && Array.isArray(json.data.records)) ? json.data.records : [];
+            const cleanSid = (activeStudent.id || '').trim().toUpperCase();
+            const cleanName = (activeStudent.name || '').trim().toLowerCase();
+            const match = records.find(r =>
+              r && ((cleanSid && (r.studentId || '').toUpperCase() === cleanSid) ||
+                    (cleanName && (r.student || r.name || '').trim().toLowerCase() === cleanName))
+            );
+            if (match) {
+              if (titleEl && match.title) titleEl.textContent = match.title;
+              if (idEl && match.id) idEl.textContent = match.id;
+              if (dateEl && match.date) dateEl.textContent = match.date;
+              if (sigEl && match.signatory) sigEl.textContent = match.signatory;
+              if (sigTitleEl && match.signatoryTitle) sigTitleEl.textContent = match.signatoryTitle;
+            }
+          } catch (e) {}
+        })();
+      }
     }
 
     function closeStudentCertModal() {

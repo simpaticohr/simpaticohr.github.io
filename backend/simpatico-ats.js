@@ -1529,6 +1529,10 @@ route("POST", "/api/interview/results", handleInterviewListResults);
 // ── Academy Sequential ID Generators ──
 route("POST", "/api/academy/generate-student-id", handleGenerateStudentId);
 route("POST", "/api/academy/generate-cert-id", handleGenerateCertId);
+route("POST", "/api/academy/registry/save", handleSaveAcademyCredential);
+route("GET",  "/api/academy/registry/list", handleListAcademyRegistry);
+route("GET",  "/api/academy/verify-credential", handleVerifyCredential);
+route("GET",  "/api/verify-credential", handleVerifyCredential);
 
 // ── Academy Student Enrollment & Verification ──
 route("POST", "/api/academy/enroll-student", handleEnrollStudent);
@@ -14158,6 +14162,294 @@ async function handleGenerateCertId(request, env, ctx) {
 }
 
 // ═══════════════════════════════════════════════════════════════
+// ACADEMY — Online Credential Registry & Public QR Verification
+// ═══════════════════════════════════════════════════════════════
+
+const BASELINE_ACADEMY_CREDENTIALS = [
+  {
+    id: "SHR-HRM-2026-8941",
+    certId: "SHR-HRM-2026-8941",
+    studentId: "SIMP-HR-2026-108",
+    student: "Muhemmed Mishhab",
+    name: "Muhemmed Mishhab",
+    title: "Executive Diploma in International HRM",
+    certType: "HRM Certificate",
+    grade: "Distinction (Grade A+)",
+    duration: "5 Months (32 Interactive Sessions)",
+    date: "2026-09-04",
+    signatory: "Faisal K",
+    signatoryTitle: "Founder & Managing Director",
+    status: "Completed",
+    kind: "academy"
+  },
+  {
+    id: "SHR-TA-2026-00066",
+    certId: "SHR-TA-2026-00066",
+    studentId: "SIMP-HR-2026-127",
+    student: "MALAVIKA N",
+    name: "MALAVIKA N",
+    title: "Certificate in Talent Acquisition & Recruitment Mastery (HR-TA-601)",
+    certType: "TA Mastery Certificate",
+    specialization: "Workforce Planning • Boolean & X-Ray Sourcing • STAR Evaluation • AI Talent Analytics",
+    grade: "Distinction (Grade A+)",
+    duration: "1.5 Months (6 Weeks • 36 Hours)",
+    date: "2026-12-04",
+    signatory: "Faisal K",
+    signatoryTitle: "Founder & Managing Director",
+    status: "Completed",
+    kind: "academy"
+  }
+];
+
+function normalizeCredentialIdServer(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-")
+    .replace(/\s*-\s*/g, "-")
+    .toUpperCase();
+}
+
+function sanitizePublicAcademyCredential(raw) {
+  const cleanId = normalizeCredentialIdServer(raw?.id || raw?.certId || raw?.credentialId || "");
+  if (!cleanId) return null;
+  const studentName = String(raw?.student || raw?.name || raw?.candidateName || "").trim();
+  if (!studentName) return null;
+
+  return {
+    id: cleanId,
+    certId: cleanId,
+    type: "Certificate",
+    certType: String(raw?.certType || (cleanId.includes("-TA-") ? "TA Mastery Certificate" : (cleanId.includes("-INT-") ? "Intern Certificate" : (cleanId.includes("-EXP-") ? "Experience Certificate" : "HRM Certificate")))).trim(),
+    studentId: String(raw?.studentId || "").trim().toUpperCase(),
+    student: studentName,
+    name: studentName,
+    title: String(raw?.title || "Simpatico HR Academy Credential").trim(),
+    specialization: String(raw?.specialization || "").trim(),
+    citation: String(raw?.citation || "").trim(),
+    grade: String(raw?.grade || "").trim(),
+    duration: String(raw?.duration || "").trim(),
+    date: String(raw?.date || "").trim(),
+    signatory: String(raw?.signatory || "Faisal K").trim(),
+    signatoryTitle: String(raw?.signatoryTitle || "Founder & Managing Director").trim(),
+    status: String(raw?.status || "Completed").trim(),
+    kind: "academy",
+    verified: true,
+    updatedAt: String(raw?.updatedAt || new Date().toISOString())
+  };
+}
+
+async function handleSaveAcademyCredential(request, env, ctx) {
+  if (!env.HR_KV) return apiResponse({ error: "KV not available" }, 500);
+  try {
+    const body = (await safeJson(request)) || {};
+    const inputList = Array.isArray(body.records) ? body.records : [body];
+
+    const listKey = "academy_certificates_list";
+    const existingList = (await env.HR_KV.get(listKey, { type: "json" })) || [];
+    const listMap = new Map();
+    for (const item of Array.isArray(existingList) ? existingList : []) {
+      const norm = sanitizePublicAcademyCredential(item);
+      if (norm) listMap.set(norm.id, norm);
+    }
+
+    const saved = [];
+    for (const raw of inputList) {
+      if (!raw || typeof raw !== "object") continue;
+      const rawType = String(raw.type || "").toLowerCase();
+      const rawId = normalizeCredentialIdServer(raw.id || raw.certId || raw.credentialId || "");
+      if (!rawId || rawType === "receipt" || rawId.startsWith("SHR-REC-")) continue;
+
+      const cleanRecord = sanitizePublicAcademyCredential(raw);
+      if (!cleanRecord) continue;
+
+      await env.HR_KV.put(`acad_cert:${cleanRecord.id}`, JSON.stringify(cleanRecord));
+      listMap.set(cleanRecord.id, cleanRecord);
+      saved.push(cleanRecord);
+
+      // Link credential metadata onto enrolled student record if available
+      if (cleanRecord.studentId) {
+        try {
+          const stu = await env.HR_KV.get(`student:${cleanRecord.studentId}`, { type: "json" });
+          if (stu) {
+            stu.certificateId = cleanRecord.id;
+            stu.certificateTitle = cleanRecord.title;
+            stu.status = "Completed";
+            stu.active = true;
+            await env.HR_KV.put(`student:${cleanRecord.studentId}`, JSON.stringify(stu), { expirationTtl: 730 * 86400 });
+          }
+        } catch (stuErr) {
+          console.warn("[Academy Registry] Student link note:", stuErr.message);
+        }
+      }
+    }
+
+    const mergedList = Array.from(listMap.values()).sort((a, b) =>
+      String(b.updatedAt || b.date || "").localeCompare(String(a.updatedAt || a.date || ""))
+    );
+    await env.HR_KV.put(listKey, JSON.stringify(mergedList.slice(0, 2000)));
+
+    return apiResponse({
+      success: true,
+      savedCount: saved.length,
+      savedIds: saved.map(r => r.id),
+      records: saved
+    });
+  } catch (err) {
+    console.warn("[Academy Registry] Save credential error:", err.message);
+    return apiResponse({ error: err.message }, 500);
+  }
+}
+
+async function handleListAcademyRegistry(request, env, ctx) {
+  try {
+    const map = new Map();
+    for (const base of BASELINE_ACADEMY_CREDENTIALS) {
+      const norm = sanitizePublicAcademyCredential(base);
+      if (norm) map.set(norm.id, norm);
+    }
+
+    if (env.HR_KV) {
+      const storedList = (await env.HR_KV.get("academy_certificates_list", { type: "json" })) || [];
+      for (const item of Array.isArray(storedList) ? storedList : []) {
+        const norm = sanitizePublicAcademyCredential(item);
+        if (norm) map.set(norm.id, norm);
+      }
+    }
+
+    const records = Array.from(map.values()).sort((a, b) =>
+      String(b.date || b.updatedAt || "").localeCompare(String(a.date || a.updatedAt || ""))
+    );
+    return apiResponse({ success: true, records, count: records.length });
+  } catch (err) {
+    console.warn("[Academy Registry] List error:", err.message);
+    return apiResponse({ error: err.message }, 500);
+  }
+}
+
+async function handleVerifyCredential(request, env, ctx) {
+  try {
+    const url = new URL(request.url);
+    const rawQuery = (url.searchParams.get("id") || url.searchParams.get("certId") || "").trim();
+    const cleanId = normalizeCredentialIdServer(rawQuery);
+    if (!cleanId || cleanId === "SIMP-VERIFIED") {
+      return apiResponse({ verified: false, found: false, id: cleanId });
+    }
+
+    // 1. Direct lookup in Academy certificate registry KV
+    if (env.HR_KV) {
+      try {
+        const directAcad = await env.HR_KV.get(`acad_cert:${cleanId}`, { type: "json" });
+        const cleanDirect = sanitizePublicAcademyCredential(directAcad);
+        if (cleanDirect) {
+          return apiResponse({ verified: true, found: true, record: cleanDirect });
+        }
+      } catch (e) {}
+
+      // 2. Scan Academy certificates index list (handles legacy punctuation/case variants)
+      try {
+        const list = (await env.HR_KV.get("academy_certificates_list", { type: "json" })) || [];
+        const match = (Array.isArray(list) ? list : []).find(
+          r => normalizeCredentialIdServer(r?.id || r?.certId) === cleanId
+        );
+        const cleanMatch = sanitizePublicAcademyCredential(match);
+        if (cleanMatch) {
+          return apiResponse({ verified: true, found: true, record: cleanMatch });
+        }
+      } catch (e) {}
+
+      // 3. Direct lookup in AI assessment certifications KV (SIMP-CERT-* / SIMP-*)
+      for (const candidateKey of [`cert:${cleanId}`, `cert:${rawQuery}`]) {
+        try {
+          const cert = await env.HR_KV.get(candidateKey, { type: "json" });
+          if (cert && cert.passed !== false) {
+            return apiResponse({
+              verified: true,
+              found: true,
+              record: {
+                certId: cert.registrationNumber || cert.certId || cleanId,
+                name: cert.name || "Candidate",
+                role: cert.role || "Assessed Professional",
+                overall: typeof cert.overall === "number" ? cert.overall : null,
+                date: cert.date || cert.savedAt || "",
+                integrity: typeof cert.integrity === "number" ? cert.integrity : null,
+                kind: "assessment",
+                verified: true
+              }
+            });
+          }
+        } catch (e) {}
+      }
+
+      // 4. Scan default assessment cert_list
+      try {
+        const certList = (await env.HR_KV.get("cert_list:default", { type: "json" })) || [];
+        const certMatch = (Array.isArray(certList) ? certList : []).find(
+          c =>
+            c &&
+            c.passed !== false &&
+            (normalizeCredentialIdServer(c.certId) === cleanId ||
+              normalizeCredentialIdServer(c.registrationNumber) === cleanId)
+        );
+        if (certMatch) {
+          return apiResponse({
+            verified: true,
+            found: true,
+            record: {
+              certId: certMatch.registrationNumber || certMatch.certId || cleanId,
+              name: certMatch.name || "Candidate",
+              role: certMatch.role || "Assessed Professional",
+              overall: typeof certMatch.overall === "number" ? certMatch.overall : null,
+              date: certMatch.date || certMatch.savedAt || "",
+              integrity: typeof certMatch.integrity === "number" ? certMatch.integrity : null,
+              kind: "assessment",
+              verified: true
+            }
+          });
+        }
+      } catch (e) {}
+
+      // 5. Fallback check against enrolled students list if certificateId was recorded there
+      try {
+        const enrolled = (await env.HR_KV.get("academy_enrolled_list", { type: "json" })) || [];
+        const stuMatch = (Array.isArray(enrolled) ? enrolled : []).find(
+          s => s && normalizeCredentialIdServer(s.certificateId) === cleanId
+        );
+        if (stuMatch) {
+          const cleanStu = sanitizePublicAcademyCredential({
+            id: stuMatch.certificateId,
+            studentId: stuMatch.studentId,
+            student: stuMatch.name,
+            title: stuMatch.certificateTitle || stuMatch.course || "Simpatico HR Academy Credential",
+            date: stuMatch.completedAt || stuMatch.enrolledAt || "",
+            status: stuMatch.status || "Completed"
+          });
+          if (cleanStu) {
+            return apiResponse({ verified: true, found: true, record: cleanStu });
+          }
+        }
+      } catch (e) {}
+    }
+
+    // 6. Baseline issued Academy credentials
+    const baseMatch = BASELINE_ACADEMY_CREDENTIALS.find(
+      b => normalizeCredentialIdServer(b.id) === cleanId
+    );
+    if (baseMatch) {
+      return apiResponse({
+        verified: true,
+        found: true,
+        record: sanitizePublicAcademyCredential(baseMatch)
+      });
+    }
+
+    return apiResponse({ verified: false, found: false, id: cleanId });
+  } catch (err) {
+    console.warn("[Academy Verify Credential] Error:", err.message);
+    return apiResponse({ verified: false, found: false, error: err.message }, 500);
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
 // ACADEMY — Student Enrollment Registry & Verification
 // ═══════════════════════════════════════════════════════════════
 
@@ -14858,6 +15150,7 @@ async function handleInterviewSaveResult(request, env, ctx) {
   const targetTenantId = await resolveResultTenantId(env, ctx, body);
 
   // Generate a proper sequential registration number if not provided or client-generated
+  const originalCertId = body.certId ? String(body.certId).trim() : "";
   let certId = body.certId;
   if (env.HR_KV) {
     try {
@@ -14899,6 +15192,9 @@ async function handleInterviewSaveResult(request, env, ctx) {
       // Also store by registrationNumber for easy lookup during verification
       if (body.registrationNumber && body.registrationNumber !== certId) {
         await env.HR_KV.put(`cert:${body.registrationNumber}`, JSON.stringify(body), { expirationTtl: 365 * 86400 });
+      }
+      if (originalCertId && originalCertId !== certId && originalCertId !== body.registrationNumber) {
+        await env.HR_KV.put(`cert:${originalCertId}`, JSON.stringify(body), { expirationTtl: 365 * 86400 });
       }
       const listKey = `cert_list:${targetTenantId}`;
       const rawList = (await env.HR_KV.get(listKey, { type: "json" })) || [];
