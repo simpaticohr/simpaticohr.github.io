@@ -5196,9 +5196,11 @@
                   Access Log
                 </h3>
                 <p style="font-size: 12px; color: var(--text-muted); margin: 0;">
-                  Track all one-time examination links issued to candidates. Verify activation, submission status, and
-                  single-use locks.
+                  Track all one-time examination links and direct Student Portal exam results synced live across devices.
                 </p>
+                <div id="examPassesSyncStatus" style="font-size: 11px; color: #64748B; margin-top: 4px;">
+                  <i class="fas fa-cloud"></i> Ready to sync with Academy Server
+                </div>
               </div>
               <div style="display: flex; gap: 8px;">
                 <button type="button" class="btn-action btn-outline" style="padding: 6px 12px; font-size: 11.5px;"
@@ -5212,6 +5214,26 @@
               </div>
             </div>
 
+            <!-- Result Summary KPIs -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 14px;">
+              <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-dark); border-radius: 10px; padding: 10px 12px;">
+                <div style="font-size: 10px; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Total Records</div>
+                <div id="examPassesKpiTotal" style="font-size: 20px; font-weight: 800; color: #fff; margin-top: 2px;">0</div>
+              </div>
+              <div style="background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.28); border-radius: 10px; padding: 10px 12px;">
+                <div style="font-size: 10px; color: #34D399; text-transform: uppercase; font-weight: 700;">Passed</div>
+                <div id="examPassesKpiPassed" style="font-size: 20px; font-weight: 800; color: #34D399; margin-top: 2px;">0</div>
+              </div>
+              <div style="background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.28); border-radius: 10px; padding: 10px 12px;">
+                <div style="font-size: 10px; color: #F87171; text-transform: uppercase; font-weight: 700;">Failed / Retake</div>
+                <div id="examPassesKpiFailed" style="font-size: 20px; font-weight: 800; color: #F87171; margin-top: 2px;">0</div>
+              </div>
+              <div style="background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.28); border-radius: 10px; padding: 10px 12px;">
+                <div style="font-size: 10px; color: #FCD34D; text-transform: uppercase; font-weight: 700;">Pending (Active)</div>
+                <div id="examPassesKpiPending" style="font-size: 20px; font-weight: 800; color: #FCD34D; margin-top: 2px;">0</div>
+              </div>
+            </div>
+
             <!-- Pass Filter / Search Bar -->
             <div style="display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap;">
               <input type="text" id="examPassesSearchInput" placeholder="Search candidate name, student ID, or token..."
@@ -5219,10 +5241,13 @@
                 style="flex: 1; min-width: 200px; background: rgba(255,255,255,0.04); border: 1px solid var(--border-dark); border-radius: 8px; color: #fff; padding: 8px 12px; font-size: 12px;">
               <select id="examPassesStatusFilter" onchange="renderExamPassesLog()"
                 style="background: #111C30; border: 1px solid var(--border-dark); border-radius: 8px; color: #fff; padding: 8px 12px; font-size: 12px;">
-                <option value="ALL">All Statuses</option>
-                <option value="ACTIVE">Active (Valid)</option>
+                <option value="ALL">All Statuses &amp; Results</option>
+                <option value="PASSED">Passed (incl. Distinction)</option>
+                <option value="FAILED">Failed / Retake Required</option>
+                <option value="ACTIVE">Active (Pending)</option>
                 <option value="CONSUMED">Consumed / Submitted</option>
                 <option value="EXPIRED">Expired</option>
+                <option value="REVOKED">Revoked by Faculty</option>
               </select>
             </div>
 
@@ -12180,21 +12205,58 @@ _Join 5 mins prior • എല്ലാ വിദ്യാർത്ഥികള�
     }
 
     let _serverExamTokensCache = [];
+    let _serverExamResultsCache = [];
     let _isFetchingExamTokens = false;
 
     async function syncExamPassesFromServer() {
       if (_isFetchingExamTokens) return;
       _isFetchingExamTokens = true;
+      const syncEl = document.getElementById('examPassesSyncStatus');
+      if (syncEl) {
+        syncEl.style.color = '#93C5FD';
+        syncEl.innerHTML = '<i class="fas fa-sync fa-spin"></i> Syncing passes &amp; exam results...';
+      }
       try {
-        const res = await fetch(`${ACADEMY_API_BASE}/api/academy/exam-token/list`);
-        const json = await res.json().catch(() => null);
-        const tokens = json?.data?.tokens || json?.tokens;
-        if (Array.isArray(tokens)) {
-          _serverExamTokensCache = tokens;
-          renderExamPassesLog(false);
+        const [tokensOutcome, resultsOutcome] = await Promise.allSettled([
+          fetch(`${ACADEMY_API_BASE}/api/academy/exam-token/list`).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))),
+          fetch(`${ACADEMY_API_BASE}/api/academy/exam-result/list`).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+        ]);
+
+        let syncedAny = false;
+        if (tokensOutcome.status === 'fulfilled') {
+          const json = tokensOutcome.value;
+          const tokens = json?.data?.tokens || json?.tokens;
+          if (Array.isArray(tokens)) {
+            _serverExamTokensCache = tokens;
+            syncedAny = true;
+          }
         }
+        if (resultsOutcome.status === 'fulfilled') {
+          const rJson = resultsOutcome.value;
+          const results = rJson?.data?.results || rJson?.results;
+          if (Array.isArray(results)) {
+            _serverExamResultsCache = results;
+            syncedAny = true;
+          }
+        }
+
+        if (syncEl) {
+          if (syncedAny) {
+            const stamp = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            syncEl.style.color = '#34D399';
+            syncEl.innerHTML = `<i class="fas fa-check-circle"></i> Live sync complete at ${escapeHtml(stamp)}`;
+          } else {
+            syncEl.style.color = '#FCD34D';
+            syncEl.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Server unavailable — showing cached local records';
+          }
+        }
+        renderExamPassesLog(false);
       } catch (err) {
         console.warn('[Exam Passes Sync] Server list unavailable:', err);
+        if (syncEl) {
+          syncEl.style.color = '#FCD34D';
+          syncEl.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Server unavailable — showing cached local records';
+        }
       } finally {
         _isFetchingExamTokens = false;
       }
@@ -12262,23 +12324,92 @@ _Join 5 mins prior • എല്ലാ വിദ്യാർത്ഥികള�
         });
       });
 
+      // Backfill token results from centralized results ledger and append direct Student Portal submissions
+      const resultsByToken = new Map();
+      _serverExamResultsCache.forEach(r => {
+        if (r && r.tokenId) resultsByToken.set(String(r.tokenId).toUpperCase(), r);
+      });
+      mergedMap.forEach((item, key) => {
+        const ledgerRes = resultsByToken.get(key);
+        if (ledgerRes && !item.result && !item.revoked) {
+          item.used = true;
+          item.status = 'consumed';
+          item.result = ledgerRes;
+        }
+      });
+      _serverExamResultsCache.forEach(r => {
+        if (!r) return;
+        const rTok = r.tokenId ? String(r.tokenId).toUpperCase() : '';
+        if (rTok && mergedMap.has(rTok)) return;
+        const synKey = rTok || String(r.resultId || `PORTAL-${r.studentId}-${r.submittedAt}`);
+        if (mergedMap.has(synKey)) return;
+        const isTa = (r.examCode || '').toUpperCase().includes('TA');
+        const parsedTs = r.submittedAt ? Date.parse(r.submittedAt) : Date.now();
+        mergedMap.set(synKey, {
+          tokenId: rTok || 'PORTAL-EXAM',
+          isPortalSubmission: true,
+          examCode: r.examCode || 'HR-TA-601',
+          examTitle: r.examTitle || (isTa ? 'Talent Acquisition & Recruitment Mastery (HR-TA-601)' : 'Executive International HRM Diploma (HRM-DIP-501)'),
+          studentName: r.studentName || 'Candidate',
+          studentId: r.studentId || 'SP-STUDENT',
+          studentPhone: '',
+          studentEmail: '',
+          directUrl: '',
+          issuedAt: Number.isFinite(parsedTs) ? parsedTs : Date.now(),
+          expiresAt: null,
+          used: true,
+          revoked: false,
+          status: 'consumed',
+          result: r,
+          serverSynced: true
+        });
+      });
+
       const history = Array.from(mergedMap.values()).sort((a, b) => (b.issuedAt || 0) - (a.issuedAt || 0));
 
-      // Update badge count
-      if (badge) badge.textContent = history.length;
+      const now = Date.now();
+      const evaluatePassMeta = (p) => {
+        const localCons = consumedMap[p.tokenId] || consumedMap[(p.tokenId || '').toUpperCase()];
+        const isRevoked = Boolean(p.revoked || localCons?.revoked || localCons?.status === 'revoked_by_faculty');
+        const isConsumed = Boolean(isRevoked || localCons || p.used || p.status === 'consumed' || p.result);
+        const isExpired = !isConsumed && Boolean(p.expiresAt && p.expiresAt < now || p.status === 'expired');
+        const resultObj = isRevoked ? null : (p.result || (localCons && typeof localCons.scorePercent === 'number' ? localCons : null));
+        const passReq = (p.examCode || '').toUpperCase().includes('TA') ? 70 : 75;
+        const hasScore = Boolean(resultObj && resultObj.scorePercent !== null && resultObj.scorePercent !== undefined && Number.isFinite(Number(resultObj.scorePercent)));
+        const isPassed = Boolean(hasScore && (typeof resultObj.isPass === 'boolean' ? resultObj.isPass : Number(resultObj.scorePercent) >= passReq));
+        const isFailed = Boolean(hasScore && !isPassed);
+        const currentStatus = isRevoked ? 'REVOKED' : (isConsumed ? 'CONSUMED' : (isExpired ? 'EXPIRED' : 'ACTIVE'));
+        return { localCons, isRevoked, isConsumed, isExpired, resultObj, hasScore, isPassed, isFailed, currentStatus };
+      };
+
+      // Update badge & KPI summary
+      const kpiTotal = history.length;
+      const kpiPassed = history.filter(p => evaluatePassMeta(p).isPassed).length;
+      const kpiFailed = history.filter(p => evaluatePassMeta(p).isFailed).length;
+      const kpiPending = history.filter(p => evaluatePassMeta(p).currentStatus === 'ACTIVE').length;
+      if (badge) badge.textContent = kpiTotal;
+      const elTotal = document.getElementById('examPassesKpiTotal');
+      const elPassed = document.getElementById('examPassesKpiPassed');
+      const elFailed = document.getElementById('examPassesKpiFailed');
+      const elPending = document.getElementById('examPassesKpiPending');
+      if (elTotal) elTotal.textContent = kpiTotal;
+      if (elPassed) elPassed.textContent = kpiPassed;
+      if (elFailed) elFailed.textContent = kpiFailed;
+      if (elPending) elPending.textContent = kpiPending;
 
       // Filter passes
-      const now = Date.now();
       const filtered = history.filter(p => {
-        const localCons = consumedMap[p.tokenId] || consumedMap[(p.tokenId || '').toUpperCase()];
-        const isConsumed = Boolean(localCons || p.used || p.status === 'consumed');
-        const isExpired = !isConsumed && (p.expiresAt < now || p.status === 'expired');
-        const currentStatus = isConsumed ? 'CONSUMED' : (isExpired ? 'EXPIRED' : 'ACTIVE');
-
-        if (statusFilter !== 'ALL' && currentStatus !== statusFilter) return false;
+        const meta = evaluatePassMeta(p);
+        if (statusFilter === 'PASSED') {
+          if (!meta.isPassed) return false;
+        } else if (statusFilter === 'FAILED') {
+          if (!meta.isFailed) return false;
+        } else if (statusFilter !== 'ALL' && meta.currentStatus !== statusFilter) {
+          return false;
+        }
 
         if (searchWord) {
-          const hay = `${p.studentName} ${p.studentId} ${p.tokenId} ${p.examCode} ${p.studentPhone} ${p.studentEmail}`.toLowerCase();
+          const hay = `${p.studentName || ''} ${p.studentId || ''} ${p.tokenId || ''} ${p.examCode || ''} ${p.studentPhone || ''} ${p.studentEmail || ''}`.toLowerCase();
           if (!hay.includes(searchWord)) return false;
         }
         return true;
@@ -12298,42 +12429,46 @@ _Join 5 mins prior • എല്ലാ വിദ്യാർത്ഥികള�
 
       let html = '';
       filtered.forEach((p) => {
-        const localCons = consumedMap[p.tokenId] || consumedMap[(p.tokenId || '').toUpperCase()];
-        const isConsumed = Boolean(localCons || p.used || p.status === 'consumed');
-        const isExpired = !isConsumed && (p.expiresAt < now || p.status === 'expired');
-        const resultObj = p.result || (localCons && localCons.scorePercent !== undefined ? localCons : null);
-        const passReq = (p.examCode || '').includes('TA') ? 70 : 75;
-        const isPassed = Boolean(resultObj && Number(resultObj.scorePercent) >= passReq);
+        const meta = evaluatePassMeta(p);
+        const isConsumed = meta.isConsumed;
+        const isExpired = meta.isExpired;
+        const isRevoked = meta.isRevoked;
+        const resultObj = meta.resultObj;
+        const isPassed = meta.isPassed;
 
         let statusBadge = '<span style="background:rgba(16,185,129,0.15); color:#34D399; border:1px solid rgba(16,185,129,0.3); font-size:10px; font-weight:800; padding:2px 8px; border-radius:12px;"><i class="fas fa-check-circle"></i> ACTIVE</span>';
-        if (isConsumed) {
-          statusBadge = p.revoked
-            ? '<span style="background:rgba(239,68,68,0.15); color:#F87171; border:1px solid rgba(239,68,68,0.3); font-size:10px; font-weight:800; padding:2px 8px; border-radius:12px;"><i class="fas fa-ban"></i> REVOKED</span>'
-            : '<span style="background:rgba(147,51,234,0.18); color:#C084FC; border:1px solid rgba(147,51,234,0.35); font-size:10px; font-weight:800; padding:2px 8px; border-radius:12px;"><i class="fas fa-lock"></i> SUBMITTED / LOCKED</span>';
+        if (isRevoked) {
+          statusBadge = '<span style="background:rgba(239,68,68,0.15); color:#F87171; border:1px solid rgba(239,68,68,0.3); font-size:10px; font-weight:800; padding:2px 8px; border-radius:12px;"><i class="fas fa-ban"></i> REVOKED</span>';
+        } else if (p.isPortalSubmission) {
+          statusBadge = '<span style="background:rgba(59,130,246,0.18); color:#93C5FD; border:1px solid rgba(59,130,246,0.35); font-size:10px; font-weight:800; padding:2px 8px; border-radius:12px;"><i class="fas fa-laptop"></i> PORTAL EXAM</span>';
+        } else if (isConsumed) {
+          statusBadge = '<span style="background:rgba(147,51,234,0.18); color:#C084FC; border:1px solid rgba(147,51,234,0.35); font-size:10px; font-weight:800; padding:2px 8px; border-radius:12px;"><i class="fas fa-lock"></i> SUBMITTED / LOCKED</span>';
         } else if (isExpired) {
           statusBadge = '<span style="background:rgba(239,68,68,0.15); color:#F87171; border:1px solid rgba(239,68,68,0.3); font-size:10px; font-weight:800; padding:2px 8px; border-radius:12px;"><i class="fas fa-clock"></i> EXPIRED</span>';
         }
 
         let scoreHtml = '<span style="font-size:11px; color:var(--text-muted);">Awaiting submission</span>';
-        if (p.revoked) {
+        if (isRevoked) {
           scoreHtml = '<span style="font-size:11px; color:#F87171;">Locked by Admin</span>';
-        } else if (resultObj && resultObj.scorePercent !== undefined) {
+        } else if (meta.hasScore && resultObj) {
           const accText = (resultObj.correctCount !== null && resultObj.correctCount !== undefined && resultObj.totalQuestions)
-            ? `${resultObj.correctCount}/${resultObj.totalQuestions}`
-            : `${resultObj.scorePercent}%`;
+            ? `${escapeHtml(resultObj.correctCount)}/${escapeHtml(resultObj.totalQuestions)}`
+            : `${escapeHtml(resultObj.scorePercent)}%`;
           const gradeTag = resultObj.grade ? escapeHtml(String(resultObj.grade).split(' ')[0]) : (isPassed ? 'PASS' : 'FAIL');
           scoreHtml = `
             <div style="font-weight:800; font-size:12.5px; color:${isPassed ? '#34D399' : '#F87171'};">
-              ${accText} (${resultObj.scorePercent}%) &bull; ${gradeTag}
+              ${accText} (${escapeHtml(resultObj.scorePercent)}%) &bull; ${gradeTag}
             </div>
             <div style="font-size:10.5px; color:#94A3B8; margin-top:2px;">
-              ${resultObj.timeTakenMinutes ? `${resultObj.timeTakenMinutes}m` : 'Submitted'}${resultObj.tabSwitches > 0 ? ` &bull; <span style="color:#F59E0B;">${resultObj.tabSwitches} tab alerts</span>` : ''}
+              ${resultObj.timeTakenMinutes ? `${escapeHtml(resultObj.timeTakenMinutes)}m` : 'Submitted'}${resultObj.tabSwitches > 0 ? ` &bull; <span style="color:#F59E0B;">${escapeHtml(resultObj.tabSwitches)} tab alerts</span>` : ''}
             </div>
           `;
+        } else if (isConsumed) {
+          scoreHtml = '<span style="font-size:11px; color:#C084FC;">Submitted</span>';
         }
 
-        const expDateStr = new Date(p.expiresAt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' });
-        const issuedDateStr = new Date(p.issuedAt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' });
+        const expDateStr = p.expiresAt ? new Date(p.expiresAt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+        const issuedDateStr = p.issuedAt ? new Date(p.issuedAt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : '—';
 
         const safePassData = encodeURIComponent(JSON.stringify(p));
 
@@ -12355,20 +12490,26 @@ _Join 5 mins prior • എല്ലാ വിദ്യാർത്ഥികള�
               <div style="font-size: 11px; color: #CBD5E1; margin-top: 3px;">${escapeHtml(p.examTitle || '')}</div>
             </td>
             <td style="padding: 12px 14px;">
-              <div style="font-family: monospace; font-size: 11px; color: #FCD34D; background: rgba(0,0,0,0.3); padding: 3px 6px; border-radius: 4px; display: inline-block;">
-                ${escapeHtml(p.tokenId)}
-              </div>
-              <div style="margin-top: 4px;">
-                <button type="button" class="btn-action btn-outline" style="padding: 2px 7px; font-size: 10px;" onclick="copyExamDirectLink('${escapeHtml(p.directUrl)}')">
-                  <i class="fas fa-copy"></i> Copy Link
-                </button>
-              </div>
+              ${p.isPortalSubmission ? `
+                <div style="font-size: 11px; color: #93C5FD;">Direct Portal Attempt</div>
+              ` : `
+                <div style="font-family: monospace; font-size: 11px; color: #FCD34D; background: rgba(0,0,0,0.3); padding: 3px 6px; border-radius: 4px; display: inline-block;">
+                  ${escapeHtml(p.tokenId)}
+                </div>
+                <div style="margin-top: 4px;">
+                  <button type="button" class="btn-action btn-outline" style="padding: 2px 7px; font-size: 10px;" onclick="copyPassLinkFromRow('${safePassData}')">
+                    <i class="fas fa-copy"></i> Copy Link
+                  </button>
+                </div>
+              `}
             </td>
             <td style="padding: 12px 14px; font-size: 11px;">
-              <div style="color: #94A3B8;">Issued: ${issuedDateStr}</div>
-              <div style="color: ${isExpired ? '#F87171' : '#E2E8F0'}; font-weight: 600; margin-top: 2px;">
-                Valid Until: ${expDateStr}
-              </div>
+              <div style="color: #94A3B8;">${p.isPortalSubmission ? 'Submitted' : 'Issued'}: ${escapeHtml(issuedDateStr)}</div>
+              ${!p.isPortalSubmission ? `
+                <div style="color: ${isExpired ? '#F87171' : '#E2E8F0'}; font-weight: 600; margin-top: 2px;">
+                  Valid Until: ${escapeHtml(expDateStr)}
+                </div>
+              ` : ''}
             </td>
             <td style="padding: 12px 14px;">
               ${statusBadge}
@@ -12382,19 +12523,21 @@ _Join 5 mins prior • എല്ലാ വിദ്യാർത്ഥികള�
                   <i class="fas fa-award"></i> Cert
                 </button>
               ` : ''}
-              <button type="button" class="btn-action btn-green" style="padding: 5px 9px; font-size: 11px;" onclick="sendPassFromRow('${safePassData}', 'whatsapp')" title="Dispatch via WhatsApp">
-                <i class="fab fa-whatsapp"></i>
-              </button>
-              <button type="button" class="btn-action btn-outline" style="padding: 5px 9px; font-size: 11px; margin-left: 3px; border-color: rgba(59,130,246,0.4); color: #60A5FA;" onclick="sendPassFromRow('${safePassData}', 'email')" title="Dispatch via Email">
-                <i class="fas fa-envelope"></i>
-              </button>
-              <button type="button" class="btn-action btn-outline" style="padding: 5px 9px; font-size: 11px; margin-left: 3px;" onclick="copyPassMessageFromRow('${safePassData}')" title="Copy Full Dispatch Message">
-                <i class="fas fa-file-alt"></i>
-              </button>
-              ${!isConsumed ? `
-                <button type="button" class="btn-action btn-outline" style="padding: 5px 8px; font-size: 11px; margin-left: 3px; border-color: rgba(239,68,68,0.4); color: #F87171;" onclick="revokeOrConsumePass('${escapeHtml(p.tokenId)}')" title="Invalidate / Lock Pass">
-                  <i class="fas fa-ban"></i>
+              ${!p.isPortalSubmission ? `
+                <button type="button" class="btn-action btn-green" style="padding: 5px 9px; font-size: 11px;" onclick="sendPassFromRow('${safePassData}', 'whatsapp')" title="Dispatch via WhatsApp">
+                  <i class="fab fa-whatsapp"></i>
                 </button>
+                <button type="button" class="btn-action btn-outline" style="padding: 5px 9px; font-size: 11px; margin-left: 3px; border-color: rgba(59,130,246,0.4); color: #60A5FA;" onclick="sendPassFromRow('${safePassData}', 'email')" title="Dispatch via Email">
+                  <i class="fas fa-envelope"></i>
+                </button>
+                <button type="button" class="btn-action btn-outline" style="padding: 5px 9px; font-size: 11px; margin-left: 3px;" onclick="copyPassMessageFromRow('${safePassData}')" title="Copy Full Dispatch Message">
+                  <i class="fas fa-file-alt"></i>
+                </button>
+                ${!isConsumed ? `
+                  <button type="button" class="btn-action btn-outline" style="padding: 5px 8px; font-size: 11px; margin-left: 3px; border-color: rgba(239,68,68,0.4); color: #F87171;" onclick="revokePassFromRow('${safePassData}')" title="Invalidate / Lock Pass">
+                    <i class="fas fa-ban"></i>
+                  </button>
+                ` : ''}
               ` : ''}
             </td>
           </tr>
@@ -12417,12 +12560,30 @@ _Join 5 mins prior • എല്ലാ വിദ്യാർത്ഥികള�
       }
     }
 
+    function copyPassLinkFromRow(safeStr) {
+      try {
+        const pass = JSON.parse(decodeURIComponent(safeStr));
+        if (pass && pass.directUrl) copyExamDirectLink(pass.directUrl);
+      } catch (e) {
+        console.warn('Error copying pass link from row:', e);
+      }
+    }
+
     function copyPassMessageFromRow(safeStr) {
       try {
         const pass = JSON.parse(decodeURIComponent(safeStr));
         copyExamFullMessage(pass);
       } catch (e) {
         console.warn('Error copying pass message from row:', e);
+      }
+    }
+
+    function revokePassFromRow(safeStr) {
+      try {
+        const pass = JSON.parse(decodeURIComponent(safeStr));
+        if (pass && pass.tokenId) revokeOrConsumePass(pass.tokenId);
+      } catch (e) {
+        console.warn('Error revoking pass from row:', e);
       }
     }
 
@@ -12445,7 +12606,7 @@ _Join 5 mins prior • എല്ലാ വിദ്യാർത്ഥികള�
         await fetch(`${ACADEMY_API_BASE}/api/academy/exam-token/consume`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: cleanTok, scorePercent: 0, reason: 'REVOKED_BY_FACULTY' })
+          body: JSON.stringify({ token: cleanTok, scorePercent: null, revoked: true, reason: 'REVOKED_BY_FACULTY' })
         }).catch(() => { });
 
         renderExamPassesLog(true);

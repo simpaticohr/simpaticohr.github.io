@@ -3931,6 +3931,7 @@
           </div>
           <h2 style="font-size: 24px; color: #fff; font-weight: 800;" id="examResultStatusText">CERTIFICATE EXAMINATION PASSED</h2>
           <p style="font-size: 13px; color: #CBD5E1; margin-top: 4px;" id="examResultSubtitleText">Official Verification Reference: SP-EXAM-VERIFIED</p>
+          <div id="examSyncStatusBadge" style="display: none; margin: 10px auto 0; max-width: 520px; padding: 6px 14px; border-radius: 999px; font-size: 11.5px; font-weight: 700;"></div>
 
           <!-- Score Metrics Row -->
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 20px auto 10px; max-width: 650px;">
@@ -8858,6 +8859,9 @@
       } else if (reason === 'EXPIRED' || reason === 'TOKEN_EXPIRED') {
         if (statusEl) statusEl.textContent = 'Access Pass Validity Expired';
         if (msgEl) msgEl.textContent = customMsg || 'This examination access pass has expired. Please contact your Academic Instructor or Academy Administration to request an approved re-issuance.';
+      } else if (reason === 'REVOKED') {
+        if (statusEl) statusEl.textContent = 'Access Pass Revoked by Faculty';
+        if (msgEl) msgEl.textContent = customMsg || 'This examination access pass has been revoked by Academy Administration. Please contact faculty for assistance.';
       } else if (reason === 'NOT_FOUND') {
         if (statusEl) statusEl.textContent = 'Pass Not Registered / Revoked';
         if (msgEl) msgEl.textContent = customMsg || 'This examination token could not be verified in the Academic Registry. Please request a valid pass link from Academy Administration.';
@@ -10501,10 +10505,42 @@
       try { sessionStorage.removeItem(getActiveExamProgressKey(activeExamData.courseCode)); } catch (e) {}
       window._latestExamResult = resultPayload;
 
-      // ── CONSUME ONE-TIME ACCESS EXAM TOKEN (PERMANENT SINGLE-USE LOCK) ──
+      // ── CONSUME ONE-TIME ACCESS EXAM TOKEN & SYNC RESULT TO ACADEMY ADMIN STUDIO ──
       const curToken = activeStudent.examToken || sessionStorage.getItem('simpatico_exam_active_token') || new URLSearchParams(window.location.search).get('token');
-      if (curToken) {
-        const cleanTok = String(curToken).trim().toUpperCase();
+      const cleanTok = curToken ? String(curToken).trim().toUpperCase() : null;
+      const syncBadge = document.getElementById('examSyncStatusBadge');
+      if (syncBadge) {
+        syncBadge.style.display = 'inline-block';
+        syncBadge.style.background = 'rgba(59,130,246,0.15)';
+        syncBadge.style.border = '1px solid rgba(59,130,246,0.35)';
+        syncBadge.style.color = '#93C5FD';
+        syncBadge.textContent = 'Syncing official result with Academy Admin Studio...';
+      }
+
+      const serverResultPayload = {
+        token: cleanTok,
+        tokenId: cleanTok,
+        submissionType: cleanTok ? 'token' : 'portal',
+        examCode: activeExamData.courseCode,
+        examTitle: activeExamData.title,
+        scorePercent: scorePercent,
+        correctCount: correctCount,
+        totalQuestions: total,
+        isPass: isPass,
+        isDistinction: isDistinction,
+        grade: grade,
+        status: resultPayload.status,
+        timeTakenMinutes: durationMinutes,
+        domainStats: domainStats,
+        tabSwitches: _examTabSwitches,
+        studentId: resultPayload.studentId,
+        studentName: resultPayload.studentName,
+        submittedAt: resultPayload.submittedAt
+      };
+
+      const syncTasks = [];
+
+      if (cleanTok) {
         try {
           const consumedMap = JSON.parse(localStorage.getItem('simpatico_consumed_exam_tokens') || '{}');
           consumedMap[cleanTok] = {
@@ -10512,6 +10548,8 @@
             scorePercent: scorePercent,
             correctCount: correctCount,
             totalQuestions: total,
+            isPass: isPass,
+            isDistinction: isDistinction,
             grade: grade,
             statusLabel: resultPayload.status,
             studentId: resultPayload.studentId,
@@ -10525,29 +10563,44 @@
           sessionStorage.setItem(`simpatico_exam_consumed_${cleanTok}`, 'true');
 
           // Notify Cloudflare Workers backend KV with complete scoring breakdown
-          fetch(`${STUDENT_API_BASE}/api/academy/exam-token/consume`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              token: cleanTok,
-              examCode: activeExamData.courseCode,
-              scorePercent: scorePercent,
-              correctCount: correctCount,
-              totalQuestions: total,
-              grade: grade,
-              status: resultPayload.status,
-              timeTakenMinutes: durationMinutes,
-              domainStats: domainStats,
-              tabSwitches: _examTabSwitches,
-              studentId: resultPayload.studentId,
-              studentName: resultPayload.studentName,
-              submittedAt: resultPayload.submittedAt
-            })
-          }).catch(e => console.warn('[Exam Token Consume] Worker sync error:', e));
+          syncTasks.push(
+            fetch(`${STUDENT_API_BASE}/api/academy/exam-token/consume`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              keepalive: true,
+              body: JSON.stringify(serverResultPayload)
+            }).then(r => r.ok)
+          );
         } catch (e) {
           console.warn('Error recording consumed exam token:', e);
         }
       }
+
+      // Always record in centralized exam results ledger (token + direct portal attempts)
+      syncTasks.push(
+        fetch(`${STUDENT_API_BASE}/api/academy/exam-result/save`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify(serverResultPayload)
+        }).then(r => r.ok)
+      );
+
+      Promise.allSettled(syncTasks).then(outcomes => {
+        const synced = outcomes.some(o => o.status === 'fulfilled' && o.value === true);
+        if (!syncBadge) return;
+        if (synced) {
+          syncBadge.style.background = 'rgba(16,185,129,0.16)';
+          syncBadge.style.border = '1px solid rgba(16,185,129,0.4)';
+          syncBadge.style.color = '#34D399';
+          syncBadge.innerHTML = '<i class="fas fa-cloud-upload-alt"></i> Official result recorded with Academy Admin Studio';
+        } else {
+          syncBadge.style.background = 'rgba(245,158,11,0.16)';
+          syncBadge.style.border = '1px solid rgba(245,158,11,0.4)';
+          syncBadge.style.color = '#FCD34D';
+          syncBadge.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Saved offline — please share your printed PDF transcript with Academy Admin';
+        }
+      });
 
       // Switch view & scroll result card into focus
       document.getElementById('examActiveArena').style.display = 'none';
