@@ -14143,9 +14143,22 @@ async function handleGenerateCertId(request, env, ctx) {
   try {
     const body = (await safeJson(request)) || {};
     const type = (body.type || "hrm").toLowerCase();
-    const prefix = type === "ta" || type === "ta-cert"
-      ? "SHR-TA"
-      : (type === "intern" ? "SHR-INT" : (type === "exp" || type === "recruiter" ? "SHR-EXP" : "SHR-HRM"));
+    const prefixMap = {
+      ta: "SHR-TA",
+      "ta-cert": "SHR-TA",
+      pm: "SHR-PM",
+      "pm-cert": "SHR-PM",
+      bc: "SHR-BC",
+      "bc-cert": "SHR-BC",
+      cge: "SHR-CGE",
+      "cge-cert": "SHR-CGE",
+      intern: "SHR-INT",
+      "intern-cert": "SHR-INT",
+      exp: "SHR-EXP",
+      "exp-cert": "SHR-EXP",
+      recruiter: "SHR-EXP",
+    };
+    const prefix = prefixMap[type] || "SHR-HRM";
 
     const counterKey = "academy_cert_counter:global";
     const currentCount = parseInt((await env.HR_KV.get(counterKey)) || "0", 10);
