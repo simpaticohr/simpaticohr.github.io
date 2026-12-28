@@ -92,6 +92,16 @@
       text-align:center; margin:18px 0 8px; position:relative; z-index:1;
       background:linear-gradient(135deg,#fff,var(--gold)); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent;
     }
+    .cert-frame {
+      -webkit-font-smoothing:antialiased;
+      -moz-osx-font-smoothing:grayscale;
+      text-rendering:geometricPrecision;
+    }
+    .cert-frame.exporting-hd .cert-title {
+      background:none !important; -webkit-background-clip:unset !important; background-clip:unset !important;
+      color:#F6D57A !important; -webkit-text-fill-color:#F6D57A !important;
+    }
+    .cert-frame.exporting-hd .holographic-badge { animation:none !important; }
     .cert-given-to { text-align:center; font-size:0.92rem; color:#94a3b8; position:relative; z-index:1; }
     .cand-name {
       font-family:'Playfair Display',serif; font-size:2.6rem; font-weight:700;
@@ -382,7 +392,8 @@ function generateQR(canvas, text) {
       }
     }
   };
-  img.src = 'https://api.qrserver.com/v1/create-qr-code/?size=' + (size * 2) + 'x' + (size * 2) + '&margin=2&ecc=M&data=' + encodeURIComponent(text);
+  const qrSize = Math.max(500, size * 6);
+  img.src = 'https://api.qrserver.com/v1/create-qr-code/?size=' + qrSize + 'x' + qrSize + '&margin=4&ecc=H&data=' + encodeURIComponent(text);
 }
 
 // ══════════════════════════════════════════
@@ -598,30 +609,59 @@ window.addEventListener('DOMContentLoaded', async () => {
 });
 
 // ══════════════════════════════════════════
-//  DOWNLOAD PNG (high-res)
+//  DOWNLOAD PNG (ultra-high-res 300+ DPI)
 // ══════════════════════════════════════════
+function getCertExportScale(el, targetScale = 4, maxPixels = 14000000) {
+  const w = Math.max(1, el?.offsetWidth || 900);
+  const h = Math.max(1, el?.offsetHeight || 636);
+  return Math.max(2, Math.min(targetScale, Math.floor(Math.sqrt(maxPixels / (w * h)) * 10) / 10));
+}
+
+async function waitCertFonts() {
+  if (document.fonts && document.fonts.ready) {
+    await document.fonts.ready.catch(() => {});
+  }
+}
+
 async function downloadPNG() {
   const el = document.getElementById('certFrame');
-  const canvas = await html2canvas(el, { backgroundColor:'#020617', scale:2, useCORS:true });
-  const link = document.createElement('a');
-  link.download = 'Simpatico_HR_Certificate.png';
-  link.href = canvas.toDataURL('image/png');
-  link.click();
+  if (!el) return;
+  el.classList.add('exporting-hd');
+  try {
+    await waitCertFonts();
+    const scale = getCertExportScale(el, 4, 14000000);
+    const canvas = await html2canvas(el, { backgroundColor:'#020617', scale, useCORS:true, allowTaint:false, imageTimeout:15000, logging:false });
+    const link = document.createElement('a');
+    link.download = 'Simpatico_HR_Certificate.png';
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  } finally {
+    el.classList.remove('exporting-hd');
+  }
 }
 
 // ══════════════════════════════════════════
-//  DOWNLOAD PDF (proper PDF via html2pdf.js)
+//  DOWNLOAD PDF (lossless 300+ DPI PNG-embedded PDF)
 // ══════════════════════════════════════════
-function downloadPDF() {
+async function downloadPDF() {
   const el = document.getElementById('certFrame');
-  const opt = {
-    margin:       [10, 10, 10, 10],
-    filename:     'Simpatico_HR_Certificate.pdf',
-    image:        { type: 'jpeg', quality: 0.98 },
-    html2canvas:  { scale: 2, useCORS: true, backgroundColor: '#020617' },
-    jsPDF:        { unit: 'mm', format: 'a4', orientation: 'landscape' }
-  };
-  html2pdf().set(opt).from(el).save();
+  if (!el) return;
+  el.classList.add('exporting-hd');
+  try {
+    await waitCertFonts();
+    const scale = getCertExportScale(el, 4, 14000000);
+    const opt = {
+      margin:       [6, 6, 6, 6],
+      filename:     'Simpatico_HR_Certificate.pdf',
+      image:        { type: 'png', quality: 1 },
+      html2canvas:  { scale, useCORS: true, allowTaint: false, backgroundColor: '#020617', imageTimeout: 15000, logging: false },
+      jsPDF:        { unit: 'mm', format: 'a4', orientation: 'landscape', compress: true },
+      pagebreak:    { mode: ['avoid-all'] }
+    };
+    await html2pdf().set(opt).from(el).save();
+  } finally {
+    el.classList.remove('exporting-hd');
+  }
 }
 
 // ══════════════════════════════════════════
