@@ -1146,10 +1146,10 @@ async function verifyViaSupabase(token, env) {
   });
   if (!res.ok) throw new AuthError("Invalid or expired remote token");
   const user = await res.json();
-  let role = user.app_metadata?.role || user.user_metadata?.role || "viewer";
-  // Resolve company_id from JWT claims or database lookup
-  let company_id = user.app_metadata?.tenant_id || user.app_metadata?.company_id
-    || user.user_metadata?.tenant_id || user.user_metadata?.company_id || null;
+  // SECURITY: Never trust user_metadata for role/tenant — users can modify it via supabase.auth.updateUser().
+  // Only trust server-controlled app_metadata and authoritative database tables.
+  let role = user.app_metadata?.role || "viewer";
+  let company_id = user.app_metadata?.tenant_id || user.app_metadata?.company_id || null;
 
   if (role === "viewer") {
     // Try employees table first — also fetch company_id/tenant_id for tenant validation
@@ -1635,6 +1635,13 @@ export default {
     // ── 1-Click Admin Payment Approve via Email Token ──
     if (method === "GET" && path === "/admin/billing/quick-approve") {
       const corsHdrs = getCorsHeaders(request);
+      const escHtml = (v) => String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+      const timingSafeEq = (a, b) => {
+        if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+        let diff = 0;
+        for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+        return diff === 0;
+      };
       try {
         const url = new URL(request.url);
         const token = url.searchParams.get("token");
@@ -1643,10 +1650,10 @@ export default {
 
         // Verify token matches internal secret token (fail-closed when JWT_SECRET is unset)
         const expectedToken = await quickApproveToken(env, orderId);
-        if (token !== expectedToken) return Response.json({ success: false, error: "Invalid or expired token" }, { status: 403, headers: corsHdrs });
+        if (!timingSafeEq(token, expectedToken)) return Response.json({ success: false, error: "Invalid or expired token" }, { status: 403, headers: corsHdrs });
 
         // Fetch transaction
-        const txRes = await fetch(`${env.SUPABASE_URL}/rest/v1/payment_transactions?gateway_order_id=eq.${orderId}&select=*&limit=1`, { headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` } });
+        const txRes = await fetch(`${env.SUPABASE_URL}/rest/v1/payment_transactions?gateway_order_id=eq.${encodeURIComponent(orderId)}&select=*&limit=1`, { headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` } });
         const txns = await txRes.json();
         const tx = txns?.[0];
         if (!tx) return Response.json({ success: false, error: "Order not found" }, { status: 404, headers: corsHdrs });
@@ -1654,14 +1661,14 @@ export default {
         // ★ Guard: reject activation of failed/refunded/cancelled orders
         const BLOCKED_STATUSES = ["failed", "refunded", "cancelled", "disputed", "expired"];
         if (BLOCKED_STATUSES.includes((tx.status || "").toLowerCase())) {
-          return new Response(`<!DOCTYPE html><html><head><title>Payment Cannot Be Approved</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#F8FAFC"><div style="background:#FFF;padding:32px;border-radius:16px;box-shadow:0 4px 6px -1px rgba(0,0,0,0.1);text-align:center;max-width:400px"><h1 style="color:#DC2626;margin-bottom:8px">❌ Cannot Approve</h1><p style="color:#475569;font-size:14px">Order <strong>${orderId}</strong> has status <strong>${tx.status}</strong> and cannot be activated.<br>Only pending/awaiting orders can be approved.</p></div></body></html>`, { status: 400, headers: { "Content-Type": "text/html" } });
+          return new Response(`<!DOCTYPE html><html><head><title>Payment Cannot Be Approved</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#F8FAFC"><div style="background:#FFF;padding:32px;border-radius:16px;box-shadow:0 4px 6px -1px rgba(0,0,0,0.1);text-align:center;max-width:400px"><h1 style="color:#DC2626;margin-bottom:8px">❌ Cannot Approve</h1><p style="color:#475569;font-size:14px">Order <strong>${escHtml(orderId)}</strong> has status <strong>${escHtml(tx.status)}</strong> and cannot be activated.<br>Only pending/awaiting orders can be approved.</p></div></body></html>`, { status: 400, headers: { "Content-Type": "text/html; charset=utf-8" } });
         }
 
         const systemCtx = { requestId: crypto.randomUUID(), tenantId: tx.company_id, actorEmail: "admin_email_1click", actorRole: "superadmin", actorId: "admin" };
         const completeResult = await executeCompletePayment(env, tx, `utr_approved_${Date.now()}`, systemCtx);
         const already = !!(completeResult && completeResult.already_paid);
 
-        return new Response(`<!DOCTYPE html><html><head><title>${already ? "Already Confirmed" : "Payment Approved"}</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#F8FAFC"><div style="background:#FFF;padding:32px;border-radius:16px;box-shadow:0 4px 6px -1px rgba(0,0,0,0.1);text-align:center;max-width:400px"><h1 style="color:#059669;margin-bottom:8px">${already ? "ℹ️ Already Confirmed" : "✅ Payment Approved!"}</h1><p style="color:#475569;font-size:14px">Order <strong>${orderId}</strong> ${already ? "was already confirmed earlier — no duplicate action taken" : "has been confirmed"}.<br>Subscription is now active for ${tx.customer_name || "customer"}.</p></div></body></html>`, { status: 200, headers: { "Content-Type": "text/html" } });
+        return new Response(`<!DOCTYPE html><html><head><title>${already ? "Already Confirmed" : "Payment Approved"}</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#F8FAFC"><div style="background:#FFF;padding:32px;border-radius:16px;box-shadow:0 4px 6px -1px rgba(0,0,0,0.1);text-align:center;max-width:400px"><h1 style="color:#059669;margin-bottom:8px">${already ? "ℹ️ Already Confirmed" : "✅ Payment Approved!"}</h1><p style="color:#475569;font-size:14px">Order <strong>${escHtml(orderId)}</strong> ${already ? "was already confirmed earlier — no duplicate action taken" : "has been confirmed"}.<br>Subscription is now active for ${escHtml(tx.customer_name || "customer")}.</p></div></body></html>`, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
       } catch (err) {
         return Response.json({ success: false, error: err.message }, { status: 500, headers: corsHdrs });
       }
@@ -1718,16 +1725,23 @@ export default {
         const testCurrency = "USD";
         const results = { steps: [] };
 
-        // Get a real company_id from the database (needed for foreign key)
-        const compRes = await fetch(
-          `${env.SUPABASE_URL}/rest/v1/companies?select=id&limit=1`,
+        // SECURITY: Never pick a random live customer company or delete its subscriptions.
+        // Require a dedicated sandbox company ID via WISE_TEST_COMPANY_ID secret/var.
+        const testCompanyId = env.WISE_TEST_COMPANY_ID;
+        if (!testCompanyId) {
+          return Response.json(
+            { success: false, error: "Disabled for safety: configure dedicated WISE_TEST_COMPANY_ID before running Wise webhook tests." },
+            { status: 400, headers: corsHdrs },
+          );
+        }
+
+        // Snapshot pre-existing subscription IDs so cleanup can never delete real records
+        const preSubRes = await fetch(
+          `${env.SUPABASE_URL}/rest/v1/subscriptions?company_id=eq.${encodeURIComponent(testCompanyId)}&select=id`,
           { headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` } },
         );
-        const companies = await compRes.json();
-        const testCompanyId = companies?.[0]?.id;
-        if (!testCompanyId) {
-          return Response.json({ success: false, error: "No companies found in database to use for test" }, { status: 500, headers: corsHdrs });
-        }
+        const preSubRows = preSubRes.ok ? await preSubRes.json() : [];
+        const preSubIds = new Set((Array.isArray(preSubRows) ? preSubRows : []).map((r) => r.id));
 
         // Step 1: Create a fake pending order in Supabase
         const createRes = await fetch(`${env.SUPABASE_URL}/rest/v1/payment_transactions`, {
@@ -1790,16 +1804,24 @@ export default {
         const finalStatus = checkData?.[0]?.status || "unknown";
         results.steps.push({ step: "3_verify_status", status: finalStatus === "paid" ? "✅ PAID — Auto-activated!" : `⚠️ Status: ${finalStatus}`, final_status: finalStatus });
 
-        // Step 4: Clean up — delete the test order
-        await fetch(`${env.SUPABASE_URL}/rest/v1/payment_transactions?gateway_order_id=eq.${testOrderId}`, {
+        // Step 4: Clean up — delete the test order and only subscriptions created during this test
+        await fetch(`${env.SUPABASE_URL}/rest/v1/payment_transactions?gateway_order_id=eq.${encodeURIComponent(testOrderId)}`, {
           method: "DELETE",
           headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` },
         });
-        // Clean up test subscription if created
-        await fetch(`${env.SUPABASE_URL}/rest/v1/subscriptions?company_id=eq.${testCompanyId}`, {
-          method: "DELETE",
-          headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` },
-        });
+        const postSubRes = await fetch(
+          `${env.SUPABASE_URL}/rest/v1/subscriptions?company_id=eq.${encodeURIComponent(testCompanyId)}&select=id`,
+          { headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` } },
+        );
+        const postSubRows = postSubRes.ok ? await postSubRes.json() : [];
+        for (const row of (Array.isArray(postSubRows) ? postSubRows : [])) {
+          if (row.id && !preSubIds.has(row.id)) {
+            await fetch(`${env.SUPABASE_URL}/rest/v1/subscriptions?id=eq.${encodeURIComponent(row.id)}`, {
+              method: "DELETE",
+              headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` },
+            });
+          }
+        }
         results.steps.push({ step: "4_cleanup", status: "✅ Test data cleaned up" });
 
         results.success = finalStatus === "paid";
@@ -2390,8 +2412,8 @@ async function resolveUserCompanyId(env, userId, email) {
 async function handleEnsureProfile(request, env, ctx) {
   requireAuth(ctx);
   const body = await safeJson(request);
-  const userId = ctx.actorId || body.auth_id;
-  const email = ctx.actorEmail || body.email;
+  const userId = ctx.actorId;
+  const email = ctx.actorEmail || "";
 
   if (!userId) throw new BadRequestError("Missing user ID");
 
@@ -2399,7 +2421,7 @@ async function handleEnsureProfile(request, env, ctx) {
   const checkRes = await sbFetch(
     env,
     "GET",
-    `/rest/v1/users?auth_id=eq.${userId}&select=*`,
+    `/rest/v1/users?auth_id=eq.${encodeURIComponent(userId)}&select=*`,
     null,
     false,
     "default"
@@ -2414,7 +2436,7 @@ async function handleEnsureProfile(request, env, ctx) {
         const updateRes = await sbFetch(
           env,
           "PATCH",
-          `/rest/v1/users?auth_id=eq.${userId}`,
+          `/rest/v1/users?auth_id=eq.${encodeURIComponent(userId)}`,
           { company_id: resolvedCompanyId },
           false,
           "default"
@@ -2426,13 +2448,16 @@ async function handleEnsureProfile(request, env, ctx) {
     return apiResponse(profile);
   }
 
-  // Step 2: Profile is missing — resolve company_id and insert it
-  const companyId = await resolveUserCompanyId(env, userId, email) || body.company_id || null;
+  // Step 2: Profile is missing — resolve company_id server-side and disallow privileged self-assigned roles
+  const ALLOWED_SELF_ROLES = new Set(["hr", "candidate", "viewer", "employee", "interviewer", "consulting"]);
+  const requestedRole = String(body.role || "hr").toLowerCase().trim();
+  const safeRole = ALLOWED_SELF_ROLES.has(requestedRole) ? requestedRole : "viewer";
+  const companyId = await resolveUserCompanyId(env, userId, email) || null;
   const newProfile = {
     auth_id: userId,
-    email: email || body.email || "",
+    email,
     full_name: body.full_name || email?.split("@")[0] || "User",
-    role: body.role || "hr",
+    role: safeRole,
     is_active: true,
     company_id: companyId,
   };
@@ -2450,6 +2475,7 @@ async function handleEnsureProfile(request, env, ctx) {
 }
 
 async function handleFixRLS(request, env, ctx) {
+  requireRole(ctx, "super_admin", "superadmin");
   const sql = `
     DROP POLICY IF EXISTS "tenant_read_own_company" ON public.companies;
     CREATE POLICY "tenant_read_own_company" ON public.companies
@@ -2458,8 +2484,6 @@ async function handleFixRLS(request, env, ctx) {
         id::text = COALESCE(
           (auth.jwt()->'app_metadata'->>'tenant_id'),
           (auth.jwt()->'app_metadata'->>'company_id'),
-          (auth.jwt()->'user_metadata'->>'tenant_id'),
-          (auth.jwt()->'user_metadata'->>'company_id'),
           'SIMP_PRO_MAIN'
         )
         OR email = auth.jwt()->>'email'
@@ -2838,6 +2862,7 @@ async function handleOrgChart(request, env, ctx) {
 
 async function handleUploadAvatar(request, env, ctx, [id]) {
   requireAuth(ctx);
+  if (!env.HR_BUCKET) throw new ServiceUnavailableError("File storage (R2)");
   const formData = await request.formData();
   const file = formData.get("file");
   if (!file) throw new ValidationError("file is required");
@@ -2862,6 +2887,7 @@ async function handleUploadAvatar(request, env, ctx, [id]) {
 
 async function handleUploadDocument(request, env, ctx, [id]) {
   requireAuth(ctx);
+  if (!env.HR_BUCKET) throw new ServiceUnavailableError("File storage (R2)");
   const formData = await request.formData();
   const file = formData.get("file");
   const type = formData.get("type") || "General";
@@ -3065,6 +3091,7 @@ async function handleUpdateOnboardingTask(request, env, ctx, [id]) {
 
 async function handleUploadPolicy(request, env, ctx) {
   requireRole(ctx, "hr", "admin", "superadmin");
+  if (!env.HR_BUCKET) throw new ServiceUnavailableError("File storage (R2)");
   const formData = await request.formData();
   const file = formData.get("file");
   const name = formData.get("name") || file?.name || "Untitled Policy";
@@ -4494,8 +4521,11 @@ async function countTenantRows(env, table, column, companyId, limit) {
 
 // Lightweight usage counters for the trial banner (js/trial-guard.js).
 async function handleTrialUsage(request, env, ctx, _, url) {
-  const tenantId = url.searchParams.get("tenant_id") || ctx.tenantId;
-  if (!tenantId) throw new ValidationError("tenant_id is required");
+  requireAuth(ctx);
+  const actorRoleNorm = (ctx.actorRole || "").toLowerCase().replace(/_/g, "");
+  const requestedTenant = url.searchParams.get("tenant_id");
+  const tenantId = (actorRoleNorm === "superadmin" && requestedTenant) ? requestedTenant : ctx.tenantId;
+  if (!tenantId || tenantId === "default") throw new ValidationError("tenant_id is required");
   const [jobs, interviews, applications] = await Promise.all([
     countTenantRows(env, "jobs", "company_id", tenantId, 1000),
     countTenantRows(env, "interviews", "company_id", tenantId, 1000),
@@ -4522,7 +4552,8 @@ async function handleCreateJob(request, env, ctx) {
   }
 
   // ── SERVER-SIDE TRIAL GUARD ENFORCEMENT ──
-  if (targetCompanyId && targetCompanyId !== PLATFORM_COMPANY_ID && ctx.role !== 'superadmin' && ctx.role !== 'super_admin') {
+  const createJobRoleNorm = (ctx.actorRole || "").toLowerCase().replace(/_/g, "");
+  if (targetCompanyId && targetCompanyId !== PLATFORM_COMPANY_ID && createJobRoleNorm !== 'superadmin') {
     const trial = await getCompanyTrialState(env, targetCompanyId);
     if (trial && !trial.isPaid) {
       if (trial.isExpired) {
@@ -4547,7 +4578,7 @@ async function handleCreateJob(request, env, ctx) {
   const rawPayload = sanitize(body);
 
   // Clean payload so only valid jobs table columns are sent to Supabase REST API
-  let companyName = rawPayload.company_name || ctx.user?.company_name || ctx.user?.company || null;
+  let companyName = rawPayload.company_name || ctx.actor?.company_name || ctx.actor?.company || null;
   if (!companyName && targetCompanyId && targetCompanyId !== 'a0000000-0000-0000-0000-000000000001') {
     try {
       const compRes = await sbFetch(env, "GET", `/rest/v1/companies?id=eq.${targetCompanyId}&select=name`, null, false, targetCompanyId);
@@ -7303,6 +7334,7 @@ Text: "${text}"`;
 }
 
 async function handleGenerateJD(request, env, ctx) {
+  await rateLimitInterview(env, `jd:ip:${ctx.ip || "unknown"}`, 15, 3600);
   const {
     title,
     department,
@@ -8081,9 +8113,8 @@ async function handleListDLQ(request, env, ctx) {
   return apiResponse({ entries, count: entries.length });
 }
 
-async function handleDeleteDLQ(request, env, ctx) {
+async function handleDeleteDLQ(request, env, ctx, [id] = []) {
   requireRole(ctx, "hr", "admin", "superadmin");
-  const id = ctx.params?.id;
   if (!id) throw new ValidationError('DLQ entry ID is required');
   const fullId = `dlq:${ctx.tenantId}:${id}`;
   await dlqDelete(env, fullId);
@@ -8179,7 +8210,31 @@ async function sendEmail(env, { to, subject, html, replyTo, tags, attachments })
 // ==========================================================
 async function handleSendGenericEmail(request, env, ctx) {
   const body = await safeJson(request);
-  const { to, subject, html, type } = body;
+  const { to, subject, html, type, interview_token } = body;
+
+  // SECURITY: Prevent open anonymous email relay. Allow authenticated callers
+  // OR active interview lifecycle notifications tied to a valid interview token.
+  if (!ctx.actor) {
+    let validInterview = false;
+    if (interview_token && typeof interview_token === "string" && interview_token.length >= 6 && env.SUPABASE_URL && env.SUPABASE_SERVICE_KEY) {
+      const ivCheck = await fetch(
+        `${env.SUPABASE_URL}/rest/v1/interviews?token=eq.${encodeURIComponent(interview_token)}&select=id,candidate_email&limit=1`,
+        { headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` } }
+      );
+      if (ivCheck.ok) {
+        const rows = await ivCheck.json();
+        if (Array.isArray(rows) && rows.length > 0) {
+          const allowedTo = new Set([
+            "info@simpaticohr.in",
+            "simpaticohrconsultancy@gmail.com",
+            (rows[0].candidate_email || "").toLowerCase(),
+          ]);
+          if (allowedTo.has(String(to || "").toLowerCase())) validInterview = true;
+        }
+      }
+    }
+    if (!validInterview) throw new AuthError("Authentication required to send email");
+  }
 
   if (!to || !subject || !html) {
     throw new ValidationError("Missing required fields: to, subject, html");
@@ -8210,6 +8265,7 @@ async function handleSendGenericEmail(request, env, ctx) {
 // § 16.5 WHATSAPP AUTOMATION
 // ==========================================================
 async function handleWhatsAppNotification(request, env, ctx) {
+  requireAuth(ctx);
   const body = await safeJson(request);
   const { phone, message } = body;
 
@@ -8998,10 +9054,9 @@ function registrationWelcomeHtml(name, companyName, type) {
 // ============================================
 // Assign assessment to candidate
 // ============================================
-async function handleAssignAssessment(request, env, ctx) {
+async function handleAssignAssessment(request, env, ctx, [candidateId, assessmentId] = []) {
   requireRole(ctx, 'hr', 'hr_manager', 'company_admin', 'admin', 'superadmin');
 
-  const { id: candidateId, assessmentId } = ctx.params;
   const body = await request.json().catch(() => ({}));
 
   if (!candidateId || !assessmentId) {
@@ -9030,9 +9085,8 @@ async function handleAssignAssessment(request, env, ctx) {
 // ============================================
 // Submit candidate responses to assessment
 // ============================================
-async function handleSubmitAssessment(request, env, ctx) {
+async function handleSubmitAssessment(request, env, ctx, [candidateId, assessmentId] = []) {
   // Candidates can submit their own assessments
-  const { id: candidateId, assessmentId } = ctx.params;
   const body = await request.json().catch(() => ({}));
   const { responses } = body;
 
@@ -9045,7 +9099,7 @@ async function handleSubmitAssessment(request, env, ctx) {
     const getRes = await sbFetch(
       env,
       'GET',
-      `/rest/v1/candidate_assessments?assessment_id=eq.${assessmentId}&candidate_id=eq.${candidateId}&select=*`,
+      `/rest/v1/candidate_assessments?assessment_id=eq.${encodeURIComponent(assessmentId)}&candidate_id=eq.${encodeURIComponent(candidateId)}&select=*`,
       null,
       false,
       ctx.tenantId
@@ -9086,9 +9140,7 @@ async function handleSubmitAssessment(request, env, ctx) {
 // ============================================
 // Get candidate's assessments
 // ============================================
-async function handleGetCandidateAssessments(request, env, ctx) {
-  const { id: candidateId } = ctx.params;
-
+async function handleGetCandidateAssessments(request, env, ctx, [candidateId] = []) {
   if (!candidateId) {
     return apiResponse({ error: 'candidateId required' }, HTTP.BAD_REQUEST);
   }
@@ -9097,7 +9149,7 @@ async function handleGetCandidateAssessments(request, env, ctx) {
     const res = await sbFetch(
       env,
       'GET',
-      `/rest/v1/candidate_assessments?candidate_id=eq.${candidateId}&select=*,assessments(id,assessment_title,difficulty)&order=assigned_at.desc`,
+      `/rest/v1/candidate_assessments?candidate_id=eq.${encodeURIComponent(candidateId)}&select=*,assessments(id,assessment_title,difficulty)&order=assigned_at.desc`,
       null,
       false,
       ctx.tenantId
@@ -9116,10 +9168,9 @@ async function handleGetCandidateAssessments(request, env, ctx) {
 // ============================================
 // Score candidate's assessment using AI
 // ============================================
-async function handleScoreAssessment(request, env, ctx) {
+async function handleScoreAssessment(request, env, ctx, [assessmentId] = []) {
   requireRole(ctx, 'hr', 'hr_manager', 'company_admin', 'admin', 'superadmin');
 
-  const { assessmentId } = ctx.params;
   const body = await request.json().catch(() => ({}));
   const { candidateId, responses } = body;
 
@@ -9132,7 +9183,7 @@ async function handleScoreAssessment(request, env, ctx) {
     const assessRes = await sbFetch(
       env,
       'GET',
-      `/rest/v1/assessments?id=eq.${assessmentId}&select=*`,
+      `/rest/v1/assessments?id=eq.${encodeURIComponent(assessmentId)}&select=*`,
       null,
       false,
       ctx.tenantId
@@ -9280,7 +9331,8 @@ async function handleCreateInterview(request, env, ctx) {
           }
 
           // --- Trial interview limit: 1 interview during the 2-day free trial ---
-          if (ctx.role !== "superadmin" && ctx.role !== "super_admin") {
+          const createIntRoleNorm = (ctx.actorRole || "").toLowerCase().replace(/_/g, "");
+          if (createIntRoleNorm !== "superadmin") {
             const trial = await getCompanyTrialState(env, companyId);
             if (trial && !trial.isPaid) {
               if (trial.isExpired) {
@@ -11673,6 +11725,7 @@ async function escalateToAdminVerification(env, ctx, tx, orderId, reason) {
  * with what's uploaded on Wise. No auth required (returns only public info).
  */
 async function handleWiseDiagnose(request, env, ctx) {
+  requireRole(ctx, "super_admin", "superadmin");
   const result = {
     wise_api_token_set: !!env.WISE_API_TOKEN,
     wise_private_key_set: !!env.WISE_PRIVATE_KEY,
@@ -11684,7 +11737,6 @@ async function handleWiseDiagnose(request, env, ctx) {
 
   const rawKey = env.WISE_PRIVATE_KEY;
   result.raw_key_length = rawKey.length;
-  result.raw_key_first_30 = rawKey.substring(0, 30);
   result.raw_key_contains_private_key_header = rawKey.includes("PRIVATE KEY");
 
   // Detect format
@@ -13598,6 +13650,7 @@ async function handleBYOKValidate(request, env, ctx) {
 // ════════════════════════════════════════════════════════
 
 async function handleInterviewStart(request, env, ctx) {
+  await rateLimitInterview(env, `ivstart:ip:${ctx.ip || "unknown"}`, 20, 3600);
   const body = await safeJson(request) || {};
   const { role = "Software Engineer", level = "mid", count = 5, interview_level = "", resume_text = "" } = body;
 
@@ -15701,7 +15754,7 @@ async function handleInterviewMatchResume(request, env, ctx) {
 
 // ── ImageKit Interview Recording Handlers ──────────────────────────────────
 
-async function handleImageKitAuth(request, env) {
+async function handleImageKitAuth(request, env, ctx) {
   const corsHdrs = getCorsHeaders(request);
   try {
     const privateKey = env.IMAGEKIT_PRIVATE_KEY;
@@ -15710,8 +15763,27 @@ async function handleImageKitAuth(request, env) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const folder = body.folder || '/interviews/';
-    const fileName = body.fileName || `interview_${Date.now()}.webm`;
+    // SECURITY: Require either an authenticated user OR a valid interview token
+    if (!ctx?.actor) {
+      const ivToken = body.token || '';
+      let valid = false;
+      if (typeof ivToken === 'string' && ivToken.length >= 6 && env.SUPABASE_URL && env.SUPABASE_SERVICE_KEY) {
+        const ivCheck = await fetch(
+          `${env.SUPABASE_URL}/rest/v1/interviews?token=eq.${encodeURIComponent(ivToken)}&select=id&limit=1`,
+          { headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` } }
+        );
+        if (ivCheck.ok) {
+          const rows = await ivCheck.json();
+          valid = Array.isArray(rows) && rows.length > 0;
+        }
+      }
+      if (!valid) {
+        return Response.json({ success: false, error: 'Authentication or valid interview token required' }, { status: 401, headers: corsHdrs });
+      }
+    }
+    await rateLimitInterview(env, `ik:${ctx?.ip || 'unknown'}`, 30, 3600);
+    const folder = '/interviews/';
+    const fileName = sanitizeFilename(body.fileName || `interview_${Date.now()}.webm`);
 
     // Generate HMAC-SHA1 signature for ImageKit V1 upload auth
     const token = crypto.randomUUID();
@@ -16032,8 +16104,9 @@ async function agentRecruitment(env, tenantId, runId, canAutoApprove, config, ma
 // ── AGENT 2: ONBOARDING ──
 // Finds overdue onboarding tasks, sends nudge reminders
 async function agentOnboarding(env, tenantId, runId, canAutoApprove, config, maxActions) {
+  if (!tenantId || tenantId === 'default') return { executed: 0, pending: 0, summary: 'Skipped: missing tenant context' };
   const tasksRes = await fetch(
-    `${env.SUPABASE_URL}/rest/v1/onboarding_tasks?status=eq.pending&due_date=lt.${new Date().toISOString().split('T')[0]}&select=id,title,due_date,onboarding_record_id,assigned_to&limit=20`,
+    `${env.SUPABASE_URL}/rest/v1/onboarding_tasks?tenant_id=eq.${encodeURIComponent(tenantId)}&status=eq.pending&due_date=lt.${new Date().toISOString().split('T')[0]}&select=id,title,due_date,onboarding_record_id,assigned_to&limit=20`,
     { headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` } }
   );
   const overdueTasks = tasksRes.ok ? await tasksRes.json() : [];
@@ -16104,8 +16177,9 @@ async function agentDebrief(env, tenantId, runId, canAutoApprove, config, maxAct
 // ── AGENT 4: LEAVE (Enterprise only) ──
 // Auto-processes simple leave requests
 async function agentLeave(env, tenantId, runId, canAutoApprove, config, maxActions) {
+  if (!tenantId || tenantId === 'default') return { executed: 0, pending: 0, summary: 'Skipped: missing tenant context' };
   const leaveRes = await fetch(
-    `${env.SUPABASE_URL}/rest/v1/leave_requests?status=eq.pending&select=id,employee_id,type,days,from_date,to_date,reason&limit=15`,
+    `${env.SUPABASE_URL}/rest/v1/leave_requests?tenant_id=eq.${encodeURIComponent(tenantId)}&status=eq.pending&select=id,employee_id,type,days,from_date,to_date,reason&limit=15`,
     { headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` } }
   );
   const pending = leaveRes.ok ? await leaveRes.json() : [];
@@ -16119,7 +16193,7 @@ async function agentLeave(env, tenantId, runId, canAutoApprove, config, maxActio
     const isSimple = (req.type === 'annual' || req.type === 'sick') && (req.days || 1) <= 2;
 
     if (isSimple && canAutoApprove) {
-      await fetch(`${env.SUPABASE_URL}/rest/v1/leave_requests?id=eq.${req.id}`, {
+      await fetch(`${env.SUPABASE_URL}/rest/v1/leave_requests?id=eq.${encodeURIComponent(req.id)}&tenant_id=eq.${encodeURIComponent(tenantId)}`, {
         method: "PATCH",
         headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`, "Content-Type": "application/json", Prefer: "return=minimal" },
         body: JSON.stringify({ status: 'approved' }),
@@ -16182,9 +16256,10 @@ async function agentAnomaly(env, tenantId, runId, canAutoApprove, config, maxAct
 // ── AGENT 6: TICKET TRIAGE (Enterprise only) ──
 // Escalates old unresolved HR tickets
 async function agentTicket(env, tenantId, runId, canAutoApprove, config, maxActions) {
+  if (!tenantId || tenantId === 'default') return { executed: 0, pending: 0, summary: 'Skipped: missing tenant context' };
   const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
   const ticketRes = await fetch(
-    `${env.SUPABASE_URL}/rest/v1/hr_tickets?status=eq.open&created_at=lt.${twoDaysAgo}&select=id,subject,priority,category,created_at&limit=20`,
+    `${env.SUPABASE_URL}/rest/v1/hr_tickets?tenant_id=eq.${encodeURIComponent(tenantId)}&status=eq.open&created_at=lt.${twoDaysAgo}&select=id,subject,priority,category,created_at&limit=20`,
     { headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}` } }
   );
   const oldTickets = ticketRes.ok ? await ticketRes.json() : [];

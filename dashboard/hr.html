@@ -3937,12 +3937,25 @@ async function sendWhatsAppNotification(int) {
     
     if (workerUrl) {
         try {
+            const waHeaders = {
+                'Content-Type': 'application/json',
+                'X-Tenant-ID': window.SIMPATICO_CONFIG?.tenantId || 'default'
+            };
+            let waToken = window._simpatico_liveToken || '';
+            if (!waToken) {
+                try {
+                    const db = (typeof getSupabaseClient === 'function' ? getSupabaseClient() : null) || window.SimpaticoDB || window._supabaseClient;
+                    if (db?.auth?.getSession) {
+                        const { data: sd } = await db.auth.getSession();
+                        waToken = sd?.session?.access_token || '';
+                    }
+                } catch(e) {}
+            }
+            if (!waToken && typeof getAuthToken === 'function') waToken = getAuthToken();
+            if (waToken) waHeaders['Authorization'] = 'Bearer ' + waToken;
             const res = await fetch(`${workerUrl}/notifications/whatsapp`, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-Tenant-ID': window.SIMPATICO_CONFIG?.tenantId || 'default'
-                },
+                headers: waHeaders,
                 body: JSON.stringify({
                     phone: phone,
                     message: message,

@@ -4291,6 +4291,7 @@ async function startInterview() {
           role: interview.interview_role || role || 'Interview',
           level: interview.interview_level || level || '',
           subtitle: 'Interview Started',
+          interviewToken: token,
         });
       } catch (e) { console.warn('[Email started]', e); }
     } catch (err) {
@@ -4759,6 +4760,7 @@ async function _saveResults(r) {
           recommendation: r.recommendation || '',
           subtitle: 'Interview Complete',
           dashboardUrl: location.origin + location.pathname + '?token=' + curToken,
+          interviewToken: curToken,
         });
       } catch (emailErr) { console.warn('[Email notify]', emailErr); }
     }
@@ -5960,17 +5962,22 @@ async function sendNotificationEmail(type, data) {
       started: `🟢 Interview Started — ${data.candidateName || 'Candidate'} · ${data.role || 'Interview'}`,
     };
 
+    const emailHeaders = {
+      'Content-Type': 'application/json',
+      'X-Tenant-ID': window.SIMPATICO_CONFIG?.tenantId || 'SIMP_PRO_MAIN',
+    };
+    const emailAuthTok = (typeof getAuthToken === 'function' && getAuthToken()) || '';
+    if (emailAuthTok) emailHeaders['Authorization'] = 'Bearer ' + emailAuthTok;
+
     const resp = await fetch(W + '/email/send', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Tenant-ID': window.SIMPATICO_CONFIG?.tenantId || 'SIMP_PRO_MAIN',
-      },
+      headers: emailHeaders,
       body: JSON.stringify({
         to: data.email,
         subject: subjects[type] || 'Simpatico HR Notification',
         html,
         type,
+        interview_token: data.interviewToken || data.token || undefined,
       }),
     });
 

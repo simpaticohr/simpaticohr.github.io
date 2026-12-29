@@ -133,10 +133,21 @@
         applicationsCount = appRes.count || 0;
       }
 
-      // Secondary check via Worker API
+      // Secondary check via Worker API (with Authorization header)
       const cfg = window.SIMPATICO_CONFIG || {};
       const workerUrl = cfg.workerUrl || 'https://simpatico-hr-ats.simpaticohrconsultancy.workers.dev';
-      const res = await fetch(`${workerUrl}/recruitment/trial-usage?tenant_id=${companyId}`);
+      let trialHeaders = {};
+      let tok = '';
+      if (typeof getAuthToken === 'function') tok = getAuthToken();
+      if (!tok && client?.auth?.getSession) {
+        try {
+          const { data: sd } = await client.auth.getSession();
+          tok = sd?.session?.access_token || '';
+        } catch(e) {}
+      }
+      if (tok) trialHeaders['Authorization'] = 'Bearer ' + tok;
+      if (companyId) trialHeaders['X-Tenant-ID'] = companyId;
+      const res = await fetch(`${workerUrl}/recruitment/trial-usage?tenant_id=${encodeURIComponent(companyId)}`, { headers: trialHeaders });
       if (res.ok) {
         const uData = await res.json();
         const d = uData.data || uData;
